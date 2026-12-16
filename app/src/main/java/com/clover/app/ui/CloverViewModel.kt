@@ -54,6 +54,7 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
     init {
         viewModelScope.launch {
             repo.ensureSeeded()
+            repo.rescheduleAllReminders()
             if (settings.value.isSupabaseConfigured) {
                 repo.syncNow()
             }
