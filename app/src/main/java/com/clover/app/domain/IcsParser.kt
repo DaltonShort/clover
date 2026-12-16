@@ -10,6 +10,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
 import java.util.UUID
 
 object IcsParser {
@@ -24,7 +25,13 @@ object IcsParser {
         val sourceZone: ZoneId?,
         val targetDate: LocalDate,
         val targetTime: String?
-    )
+    ) {
+        fun dateInZone(zone: ZoneId): LocalDate {
+            val t = sourceTime ?: return sourceDate
+            val src = sourceZone ?: return sourceDate
+            return LocalDateTime.of(sourceDate, t).atZone(src).withZoneSameInstant(zone).toLocalDate()
+        }
+    }
 
     private data class RawVEvent(
         val uid: String?,
@@ -32,8 +39,8 @@ object IcsParser {
         val description: String,
         val start: ParsedDateTime,
         val rrule: String?,
-        val exdates: Set<LocalDate>,
-        val recurrenceIdDate: LocalDate?
+        val exdates: List<ParsedDateTime>,
+        val recurrenceId: ParsedDateTime?
     )
 
     fun exportEvents(events: List<CalendarEvent>, calendarName: String = "Clover Shared Calendar"): String {
@@ -83,8 +90,8 @@ object IcsParser {
         var description = ""
         var parsedStart: ParsedDateTime? = null
         var rrule: String? = null
-        var exdates = mutableSetOf<LocalDate>()
-        var recurrenceIdDate: LocalDate? = null
+        var exdates = mutableListOf<ParsedDateTime>()
+        var recurrenceId: ParsedDateTime? = null
 
         for (line in unfolded) {
             when {
@@ -95,8 +102,8 @@ object IcsParser {
                     description = ""
                     parsedStart = null
                     rrule = null
-                    exdates = mutableSetOf()
-                    recurrenceIdDate = null
+                    exdates = mutableListOf()
+                    recurrenceId = null
                 }
                 line.equals("END:VEVENT", ignoreCase = true) -> {
                     if (inEvent && !summary.isNullOrBlank() && parsedStart != null) {
@@ -107,8 +114,8 @@ object IcsParser {
                                 description = unescapeText(description),
                                 start = parsedStart!!,
                                 rrule = rrule,
-                                exdates = exdates.toSet(),
-                                recurrenceIdDate = recurrenceIdDate
+                                exdates = exdates.toList(),
+                                recurrenceId = recurrenceId
                             )
                         )
                     }
@@ -131,12 +138,12 @@ object IcsParser {
                             }
                             keyUpper == "RECURRENCE-ID" || keyUpper.startsWith("RECURRENCE-ID;") -> {
                                 val tzid = extractTzid(rawKey)
-                                recurrenceIdDate = parseDateTime(valuePart, tzid, targetZone)?.sourceDate
+                                recurrenceId = parseDateTime(valuePart, tzid, targetZone)
                             }
                             keyUpper == "EXDATE" || keyUpper.startsWith("EXDATE;") -> {
                                 val tzid = extractTzid(rawKey)
                                 valuePart.split(",").forEach { token ->
-                                    parseDateTime(token.trim(), tzid, targetZone)?.sourceDate?.let { exdates.add(it) }
+                                    parseDateTime(token.trim(), tzid, targetZone)?.let { exdates.add(it) }
                                 }
                             }
                         }
@@ -146,15 +153,18 @@ object IcsParser {
         }
 
         // Track RECURRENCE-ID overrides per UID so master series skip moved instances
-        val overriddenDatesByUid: Map<String, Set<LocalDate>> = rawEvents
-            .filter { it.uid != null && it.recurrenceIdDate != null }
+        val overridesByUid: Map<String, List<ParsedDateTime>> = rawEvents
+            .filter { it.uid != null && it.recurrenceId != null }
             .groupBy { it.uid!! }
-            .mapValues { (_, list) -> list.mapNotNull { it.recurrenceIdDate }.toSet() }
+            .mapValues { (_, list) -> list.mapNotNull { it.recurrenceId } }
 
         val result = mutableListOf<CalendarEvent>()
         for (raw in rawEvents) {
-            val excludedDates = raw.exdates + (raw.uid?.let { overriddenDatesByUid[it] }.orEmpty())
-            val occurrences = if (raw.recurrenceIdDate != null || raw.rrule.isNullOrBlank()) {
+            val seriesZone = raw.start.sourceZone ?: targetZone
+            val excludedDates = (raw.exdates + (raw.uid?.let { overridesByUid[it] }.orEmpty()))
+                .map { it.dateInZone(seriesZone) }
+                .toSet()
+            val occurrences = if (raw.recurrenceId != null || raw.rrule.isNullOrBlank()) {
                 listOf(raw.start.targetDate to raw.start.targetTime)
             } else {
                 expandOccurrences(raw.start, raw.rrule, excludedDates, targetZone, referenceDate)
@@ -344,7 +354,8 @@ object IcsParser {
                 }
                 "WEEKLY" -> {
                     val targetDays = byDays.ifEmpty { setOf(anchor.dayOfWeek) }
-                    val anchorWeekStart = anchor.with(DayOfWeek.MONDAY)
+                    val wkst = parseByDay(parts["WKST"]).firstOrNull() ?: DayOfWeek.MONDAY
+                    val anchorWeekStart = anchor.with(TemporalAdjusters.previousOrSame(wkst))
                     val startWeekStep = if (maxCount == null && anchor.isBefore(referenceDate)) {
                         val weeksBetween = ChronoUnit.WEEKS.between(anchorWeekStart, referenceDate)
                         (weeksBetween / interval).coerceAtLeast(0L)
@@ -353,9 +364,9 @@ object IcsParser {
                     var stop = false
                     while (!stop && weekStep - startWeekStep < 1000L) {
                         val weekStart = anchorWeekStart.plusWeeks(weekStep * interval)
-                        for (dow in DayOfWeek.entries) {
-                            if (dow !in targetDays) continue
-                            val candidate = weekStart.with(dow)
+                        for (offset in 0L..6L) {
+                            val candidate = weekStart.plusDays(offset)
+                            if (candidate.dayOfWeek !in targetDays) continue
                             if (candidate.isBefore(anchor)) continue
                             if (!maybeEmit(candidate)) {
                                 stop = true
@@ -405,6 +416,9 @@ object IcsParser {
                     }
                 }
             }
+        }
+        if (out.isEmpty() && anchor !in excludedSourceDates) {
+            out.add(start.targetDate to start.targetTime)
         }
         return out
     }
