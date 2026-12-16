@@ -87,6 +87,7 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
     val isDiscovering by viewModel.isDiscovering.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
+    val lanSyncState by viewModel.lanSyncState.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
@@ -134,10 +135,8 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
                 },
                 actions = {
                     if (!showSettings) {
-                        if (settings.isSupabaseConfigured) {
-                            IconButton(onClick = { viewModel.syncNow() }, enabled = !isSyncing) {
-                                Icon(Icons.Rounded.Sync, contentDescription = "Sync now")
-                            }
+                        IconButton(onClick = { viewModel.syncNow() }, enabled = !isSyncing) {
+                            Icon(Icons.Rounded.Sync, contentDescription = "Sync over Home Wi-Fi")
                         }
                         IconButton(onClick = { showSettings = true }) {
                             Icon(Icons.Rounded.Settings, contentDescription = "Settings")
@@ -190,13 +189,15 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
                 SettingsScreen(
                     settings = settings,
                     isSyncing = isSyncing,
+                    lanSyncState = lanSyncState,
                     updateState = updateState,
                     onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
                     onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
-                    onSaveSettings = { code, role, nameA, nameB, theme, url, key, placesKey ->
-                        viewModel.updateSettings(code, role, nameA, nameB, theme, url, key, placesKey)
+                    onSaveSettings = { code, role, nameA, nameB, theme, placesKey ->
+                        viewModel.updateSettings(code, role, nameA, nameB, theme, placesKey)
                     },
                     onSyncNow = { viewModel.syncNow() },
+                    onManualWifiSync = { viewModel.syncWithManualAddress(it) },
                     onSwitchPerspective = { viewModel.switchLocalPerspective() }
                 )
             } else {

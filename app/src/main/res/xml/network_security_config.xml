@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Allow local-network cleartext HTTP for direct Home Wi-Fi peer-to-peer sync between phones -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

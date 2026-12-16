@@ -6,6 +6,8 @@ import com.clover.app.data.local.CloverSettings
 import com.clover.app.data.local.PreferencesStore
 import com.clover.app.data.local.toEntity
 import com.clover.app.data.places.PlaceDiscoveryService
+import com.clover.app.data.sync.LanSyncClient
+import com.clover.app.data.sync.LanSyncPayload
 import com.clover.app.data.sync.SupabaseRestClient
 import com.clover.app.domain.ActivityNotification
 import com.clover.app.domain.CalendarEvent
@@ -36,7 +38,8 @@ class CloverRepository(
     private val db: CloverDatabase = CloverDatabase.getInstance(context),
     val prefs: PreferencesStore = PreferencesStore(context),
     private val places: PlaceDiscoveryService = PlaceDiscoveryService(),
-    private val supabase: SupabaseRestClient = SupabaseRestClient()
+    private val supabase: SupabaseRestClient = SupabaseRestClient(),
+    private val lanSyncClient: LanSyncClient = LanSyncClient()
 ) {
     private val syncMutex = Mutex()
     val settings: StateFlow<CloverSettings> = prefs.settings
@@ -280,6 +283,109 @@ class CloverRepository(
             .map { it.toDomain() }
             .filter { !it.deleted && it.reminderMinutesBefore != null }
             .forEach { ReminderScheduler.schedule(context, it) }
+    }
+
+    // --- Direct Home Wi-Fi Peer-to-Peer Sync ---
+    suspend fun buildLocalSyncPayload(): LanSyncPayload {
+        val s = settings.value
+        val code = SyncMerger.normalizeCoupleCode(s.coupleCode)
+        return LanSyncPayload(
+            coupleCode = code,
+            senderRole = s.activeRole,
+            senderName = s.activePartnerName,
+            milestones = db.milestoneDao().getAll().map { it.toDomain().copy(coupleCode = code) }.filter { it.updatedAt > 1L },
+            calendarEvents = db.calendarEventDao().getAll().map { it.toDomain().copy(coupleCode = code) }.filter { it.updatedAt > 1L },
+            listItems = db.listItemDao().getAll().map { it.toDomain().copy(coupleCode = code) }.filter { it.updatedAt > 1L },
+            dateIdeas = db.dateIdeaDao().getAll().map { it.toDomain().copy(coupleCode = code) }.filter { it.updatedAt > 1L },
+            notifications = db.activityNotificationDao().getAll()
+                .map { it.toDomain().copy(coupleCode = code, read = false, deleted = false) }
+                .filter { it.updatedAt > 1L }
+        )
+    }
+
+    suspend fun mergeIncomingSyncPayload(incoming: LanSyncPayload): Result<LanSyncPayload> = syncMutex.withLock {
+        runCatching {
+            val s = settings.value
+            val localCode = SyncMerger.normalizeCoupleCode(s.coupleCode)
+            val remoteCode = SyncMerger.normalizeCoupleCode(incoming.coupleCode)
+            if (localCode != remoteCode) {
+                throw SecurityException("Couple invite code mismatch")
+            }
+
+            val localM = db.milestoneDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
+            val mergedM = SyncMerger.mergeByUpdatedAt(localM, incoming.milestones, { it.id }, { it.updatedAt })
+            db.milestoneDao().upsertAll(mergedM.map { it.toEntity() })
+
+            val localE = db.calendarEventDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
+            val mergedE = SyncMerger.mergeByUpdatedAt(localE, incoming.calendarEvents, { it.id }, { it.updatedAt })
+            db.calendarEventDao().upsertAll(mergedE.map { it.toEntity() })
+            mergedE.forEach { ReminderScheduler.schedule(context, it) }
+
+            val localL = db.listItemDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
+            val mergedL = SyncMerger.mergeByUpdatedAt(localL, incoming.listItems, { it.id }, { it.updatedAt })
+            db.listItemDao().upsertAll(mergedL.map { it.toEntity() })
+
+            val localD = db.dateIdeaDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
+            val previouslyMatchedIds = localD.filter { it.isMutualMatch() }.map { it.id }.toSet()
+            val mergedD = SyncMerger.mergeDateIdeas(localD, incoming.dateIdeas)
+            db.dateIdeaDao().upsertAll(mergedD.map { it.toEntity() })
+            mergedD.filter { it.isMutualMatch() && !it.deleted && it.id !in previouslyMatchedIds }.forEach { newlyMatched ->
+                val matchNotif = ActivityNotification(
+                    id = "match-${newlyMatched.id}",
+                    coupleCode = localCode,
+                    kind = NotificationKind.MATCH,
+                    title = "It's a Date Match!",
+                    message = "You both swiped yes on ${newlyMatched.title}",
+                    senderRole = s.activeRole.other()
+                )
+                db.activityNotificationDao().upsert(matchNotif.toEntity())
+                NotificationHelper.showNotification(
+                    context = context,
+                    channelId = NotificationHelper.CHANNEL_NUDGES,
+                    notificationId = matchNotif.id.hashCode(),
+                    title = matchNotif.title,
+                    message = matchNotif.message
+                )
+            }
+
+            val localN = db.activityNotificationDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
+            val localNIds = localN.map { it.id }.toSet()
+            incoming.notifications.filter { it.id !in localNIds && !it.deleted && it.senderRole != s.activeRole }.forEach { notif ->
+                NotificationHelper.showNotification(
+                    context = context,
+                    channelId = NotificationHelper.CHANNEL_NUDGES,
+                    notificationId = notif.id.hashCode(),
+                    title = notif.title,
+                    message = notif.message
+                )
+            }
+            val mergedN = SyncMerger.mergeNotificationsLocalState(localN, incoming.notifications)
+            db.activityNotificationDao().upsertAll(mergedN.map { it.toEntity() })
+
+            MilestoneWidgetProvider.requestRefresh(context)
+
+            LanSyncPayload(
+                coupleCode = localCode,
+                senderRole = s.activeRole,
+                senderName = s.activePartnerName,
+                milestones = mergedM.filter { it.updatedAt > 1L },
+                calendarEvents = mergedE.filter { it.updatedAt > 1L },
+                listItems = mergedL.filter { it.updatedAt > 1L },
+                dateIdeas = mergedD.filter { it.updatedAt > 1L },
+                notifications = mergedN.filter { it.updatedAt > 1L }.map { it.copy(read = false, deleted = false) }
+            )
+        }
+    }
+
+    suspend fun syncWithLanPeer(host: String, port: Int): Result<String> {
+        val localPayload = buildLocalSyncPayload()
+        val peerResult = lanSyncClient.syncWithPeer(host, port, localPayload)
+        val mergedFromPeer = peerResult.getOrElse { return Result.failure(it) }
+        val localMerge = mergeIncomingSyncPayload(mergedFromPeer)
+        return localMerge.map {
+            val partnerLabel = mergedFromPeer.senderName.ifBlank { settings.value.otherPartnerName }
+            "Synced with $partnerLabel over Home Wi-Fi"
+        }
     }
 
     // --- Two-Phone Supabase Sync ---

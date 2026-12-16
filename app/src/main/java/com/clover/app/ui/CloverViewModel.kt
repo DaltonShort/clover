@@ -7,6 +7,9 @@ import com.clover.app.BuildConfig
 import com.clover.app.CloverApplication
 import com.clover.app.data.CloverRepository
 import com.clover.app.data.local.CloverSettings
+import com.clover.app.data.sync.DiscoveredPeer
+import com.clover.app.data.sync.LanSyncDiscovery
+import com.clover.app.data.sync.LanSyncServer
 import com.clover.app.data.update.AppUpdater
 import com.clover.app.data.update.ReleaseInfo
 import com.clover.app.domain.ActivityNotification
@@ -36,9 +39,26 @@ data class UpdateUiState(
     val statusText: String? = null
 )
 
+data class LanSyncUiState(
+    val localAddress: String? = null,
+    val discoveredPeers: List<DiscoveredPeer> = emptyList(),
+    val lastSyncMessage: String? = null
+)
+
 class CloverViewModel(application: Application) : AndroidViewModel(application) {
     val repo: CloverRepository = (application as CloverApplication).repository
     private val appUpdater = AppUpdater()
+    private val lanSyncDiscovery = LanSyncDiscovery(application)
+    private val lanSyncServer = LanSyncServer { incoming ->
+        repo.mergeIncomingSyncPayload(incoming).also { result ->
+            result.onSuccess {
+                val label = incoming.senderName.ifBlank { settings.value.otherPartnerName }
+                _lanSyncState.value = _lanSyncState.value.copy(
+                    lastSyncMessage = "Synced with $label over Home Wi-Fi"
+                )
+            }
+        }
+    }
 
     val settings: StateFlow<CloverSettings> = repo.settings
     val milestones: StateFlow<List<Milestone>> =
@@ -67,24 +87,55 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
     private val _updateState = MutableStateFlow(UpdateUiState())
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
 
+    private val _lanSyncState = MutableStateFlow(LanSyncUiState())
+    val lanSyncState: StateFlow<LanSyncUiState> = _lanSyncState.asStateFlow()
+
+    private var activeDiscoveryCode: String = ""
+
     init {
         viewModelScope.launch {
             repo.purgeLegacyMockData()
             repo.rescheduleAllReminders()
-            if (settings.value.isSupabaseConfigured) {
-                repo.syncNow()
-            }
+            startLanSync(settings.value.coupleCode)
             checkForUpdates(silent = true)
         }
-        // Lightweight foreground polling every 30s when Supabase sync is configured
+        // Track discovered partner phones on Home Wi-Fi and auto-sync when one appears
         viewModelScope.launch {
-            while (true) {
-                delay(30_000)
-                if (settings.value.isSupabaseConfigured) {
-                    repo.syncNow()
+            lanSyncDiscovery.peers.collect { peers ->
+                val hadPeers = _lanSyncState.value.discoveredPeers.isNotEmpty()
+                _lanSyncState.value = _lanSyncState.value.copy(discoveredPeers = peers)
+                if (!hadPeers && peers.isNotEmpty()) {
+                    syncOverWifi(silent = true)
                 }
             }
         }
+        // Keep both phones in sync every 20s while both apps are open on Home Wi-Fi
+        viewModelScope.launch {
+            while (true) {
+                delay(20_000)
+                if (_lanSyncState.value.discoveredPeers.isNotEmpty()) {
+                    syncOverWifi(silent = true)
+                }
+            }
+        }
+    }
+
+    private fun startLanSync(coupleCode: String) {
+        val port = runCatching { lanSyncServer.start(viewModelScope) }.getOrDefault(0)
+        val localIp = LanSyncDiscovery.getLocalIpv4Address()
+        _lanSyncState.value = _lanSyncState.value.copy(
+            localAddress = if (localIp != null && port > 0) "$localIp:$port" else null
+        )
+        if (port > 0) {
+            activeDiscoveryCode = coupleCode
+            lanSyncDiscovery.start(port, coupleCode)
+        }
+    }
+
+    override fun onCleared() {
+        lanSyncDiscovery.stop()
+        lanSyncServer.stop()
+        super.onCleared()
     }
 
     fun showStatus(message: String) {
@@ -222,11 +273,51 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun syncNow() = viewModelScope.launch {
+    fun syncNow() = syncOverWifi(silent = false)
+
+    fun syncOverWifi(silent: Boolean = false) = viewModelScope.launch {
+        val peers = _lanSyncState.value.discoveredPeers
+        if (peers.isEmpty()) {
+            if (!silent) {
+                showStatus("No partner phone found on Wi-Fi yet — open Clover on both phones on the same Wi-Fi")
+            }
+            return@launch
+        }
         _isSyncing.value = true
-        val result = repo.syncNow()
+        val peer = peers.first()
+        val result = repo.syncWithLanPeer(peer.host, peer.port)
         _isSyncing.value = false
-        showStatus(result.getOrElse { it.message ?: "Sync failed" })
+        result.onSuccess { msg ->
+            _lanSyncState.value = _lanSyncState.value.copy(lastSyncMessage = msg)
+            if (!silent) showStatus(msg)
+        }.onFailure { err ->
+            val msg = err.message ?: "Wi-Fi sync failed"
+            if (!silent) showStatus(msg)
+        }
+    }
+
+    fun syncWithManualAddress(rawAddress: String) = viewModelScope.launch {
+        val trimmed = rawAddress.trim()
+        val colonIdx = trimmed.lastIndexOf(':')
+        if (colonIdx <= 0) {
+            showStatus("Enter partner's address as IP:port (e.g. 192.168.1.42:54321)")
+            return@launch
+        }
+        val host = trimmed.substring(0, colonIdx).trim()
+        val port = trimmed.substring(colonIdx + 1).trim().toIntOrNull()
+        if (host.isBlank() || port == null || port !in 1..65535) {
+            showStatus("Invalid IP:port address")
+            return@launch
+        }
+        _isSyncing.value = true
+        val result = repo.syncWithLanPeer(host, port)
+        _isSyncing.value = false
+        result.onSuccess { msg ->
+            _lanSyncState.value = _lanSyncState.value.copy(lastSyncMessage = msg)
+            showStatus(msg)
+        }.onFailure { err ->
+            showStatus(err.message ?: "Couldn't connect to $trimmed")
+        }
     }
 
     fun switchLocalPerspective() {
@@ -301,8 +392,6 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
         partnerAName: String,
         partnerBName: String,
         themeMode: ThemeMode,
-        supabaseUrl: String,
-        supabaseAnonKey: String,
         googlePlacesApiKey: String
     ) {
         repo.prefs.update {
@@ -312,10 +401,12 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
                 partnerAName = partnerAName,
                 partnerBName = partnerBName,
                 themeMode = themeMode,
-                supabaseUrl = supabaseUrl,
-                supabaseAnonKey = supabaseAnonKey,
                 googlePlacesApiKey = googlePlacesApiKey
             )
+        }
+        val normalized = settings.value.coupleCode
+        if (normalized != activeDiscoveryCode) {
+            startLanSync(normalized)
         }
         showStatus("Settings saved")
     }

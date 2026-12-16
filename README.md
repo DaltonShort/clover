@@ -31,14 +31,12 @@ To ensure every CI build upgrades **in place** without uninstalling first, add a
    - `CLOVER_KEY_PASSWORD`
 3. Merge any PR to `main` — GitHub Actions signs the release APK with that persistent key and publishes a GitHub Release that **Settings → Check for Updates** installs in one tap.
 
-## Optional: Two-Phone Sync (Supabase Free Tier, ~2 minutes)
-1. Create a free project at [supabase.com](https://supabase.com) (no credit card required).
-2. Open **SQL Editor**, paste [`supabase/schema.sql`](supabase/schema.sql), and click **Run**.
-3. Go to **Project Settings → API** and copy your **Project URL** and **anon public key**.
-4. In Clover **Settings** on both phones:
-   - Enter the same **Couple Invite Code** (e.g. `CLVR26`).
-   - Set one phone to **Partner A** and the other to **Partner B**.
-   - Paste the Supabase URL & Anon Key and tap **Save Settings** → **Sync Now**.
+## Home Wi-Fi Sync (Private · Zero Accounts or Subscriptions)
+Everything is stored locally on each phone. To sync both phones directly over your home Wi-Fi:
+1. Open **Settings** on both phones.
+2. Enter the **same Couple Code** (e.g. `CLVR26`) and both of your names.
+3. Under **"This phone belongs to:"**, tap your name on your phone and her name on hers, then tap **Save Settings**.
+4. Whenever both apps are open on the same Wi-Fi, Clover discovers your partner's phone automatically and syncs milestones, calendar events, lists, Date Match swipes, and nudges directly phone-to-phone (you can also tap the top-bar sync icon or enter the partner's `IP:port` manually if your router blocks mDNS).
 
 ## Docs
 - [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
