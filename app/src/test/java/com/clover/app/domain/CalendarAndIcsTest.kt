@@ -71,7 +71,7 @@ class CalendarAndIcsTest {
     }
 
     @Test
-    fun `ics import handles Google Calendar UTC timestamp and escaped commas`() {
+    fun `ics import converts Google Calendar UTC and TZID timestamps to target zone`() {
         val googleIcs = """
             BEGIN:VCALENDAR
             VERSION:2.0
@@ -83,14 +83,46 @@ class CalendarAndIcsTest {
             SUMMARY:Christmas Eve\, Family Dinner
             DESCRIPTION:Bring pie\nArrive early
             END:VEVENT
+            BEGIN:VEVENT
+            UID:tz123@google.com
+            DTSTART;TZID=America/Los_Angeles:20261225T100000
+            SUMMARY:West Coast Call
+            END:VEVENT
             END:VCALENDAR
         """.trimIndent()
 
-        val imported = IcsParser.importEvents(googleIcs, coupleCode = "CLVR26")
-        assertEquals(1, imported.size)
+        val est = java.time.ZoneId.of("America/New_York")
+        val imported = IcsParser.importEvents(googleIcs, coupleCode = "CLVR26", targetZone = est)
+        assertEquals(2, imported.size)
         assertEquals("Christmas Eve, Family Dinner", imported[0].title)
         assertEquals("2026-12-24", imported[0].eventDate)
-        assertEquals("17:00", imported[0].eventTime)
+        assertEquals("12:00", imported[0].eventTime) // 17:00 UTC -> 12:00 EST
         assertEquals("Bring pie\nArrive early", imported[0].notes)
+
+        assertEquals("West Coast Call", imported[1].title)
+        assertEquals("2026-12-25", imported[1].eventDate)
+        assertEquals("13:00", imported[1].eventTime) // 10:00 PST -> 13:00 EST
+    }
+
+    @Test
+    fun `ics import expands recurring RRULE events into upcoming occurrences`() {
+        val recurringIcs = """
+            BEGIN:VCALENDAR
+            VERSION:2.0
+            BEGIN:VEVENT
+            UID:anniv@google.com
+            DTSTART;VALUE=DATE:20230615
+            RRULE:FREQ=YEARLY
+            SUMMARY:Wedding Anniversary
+            END:VEVENT
+            END:VCALENDAR
+        """.trimIndent()
+
+        val imported = IcsParser.importEvents(
+            icsContent = recurringIcs,
+            coupleCode = "CLVR26",
+            referenceDate = LocalDate.of(2026, 12, 15)
+        )
+        assertTrue(imported.any { it.eventDate == "2027-06-15" })
     }
 }

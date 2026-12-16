@@ -3,6 +3,8 @@ package com.clover.app.domain
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 
@@ -10,6 +12,7 @@ object IcsParser {
 
     private val basicDateFmt = DateTimeFormatter.ofPattern("yyyyMMdd")
     private val basicDateTimeFmt = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss")
+    private val timeOutFmt = DateTimeFormatter.ofPattern("HH:mm")
 
     fun exportEvents(events: List<CalendarEvent>, calendarName: String = "Clover Shared Calendar"): String {
         val sb = StringBuilder()
@@ -43,14 +46,20 @@ object IcsParser {
         return sb.toString()
     }
 
-    fun importEvents(icsContent: String, coupleCode: String): List<CalendarEvent> {
+    fun importEvents(
+        icsContent: String,
+        coupleCode: String,
+        targetZone: ZoneId = ZoneId.systemDefault(),
+        referenceDate: LocalDate = LocalDate.now()
+    ): List<CalendarEvent> {
         val unfolded = unfoldLines(icsContent)
         val result = mutableListOf<CalendarEvent>()
         var inEvent = false
         var summary: String? = null
         var description = ""
-        var eventDate: String? = null
+        var startDate: LocalDate? = null
         var eventTime: String? = null
+        var rrule: String? = null
 
         for (line in unfolded) {
             when {
@@ -58,36 +67,43 @@ object IcsParser {
                     inEvent = true
                     summary = null
                     description = ""
-                    eventDate = null
+                    startDate = null
                     eventTime = null
+                    rrule = null
                 }
                 line.equals("END:VEVENT", ignoreCase = true) -> {
-                    if (inEvent && !summary.isNullOrBlank() && eventDate != null) {
-                        result.add(
-                            CalendarEvent(
-                                id = UUID.randomUUID().toString(),
-                                coupleCode = coupleCode,
-                                title = unescapeText(summary!!),
-                                eventDate = eventDate!!,
-                                eventTime = eventTime,
-                                notes = unescapeText(description),
-                                ownerTag = OwnerTag.BOTH
+                    if (inEvent && !summary.isNullOrBlank() && startDate != null) {
+                        val dates = expandOccurrences(startDate!!, rrule, referenceDate)
+                        dates.forEach { occDate ->
+                            result.add(
+                                CalendarEvent(
+                                    id = UUID.randomUUID().toString(),
+                                    coupleCode = coupleCode,
+                                    title = unescapeText(summary!!),
+                                    eventDate = occDate.toString(),
+                                    eventTime = eventTime,
+                                    notes = unescapeText(description),
+                                    ownerTag = OwnerTag.BOTH
+                                )
                             )
-                        )
+                        }
                     }
                     inEvent = false
                 }
                 inEvent -> {
                     val colon = line.indexOf(':')
                     if (colon > 0) {
-                        val keyPart = line.substring(0, colon).uppercase()
+                        val rawKey = line.substring(0, colon)
+                        val keyUpper = rawKey.uppercase()
                         val valuePart = line.substring(colon + 1).trim()
                         when {
-                            keyPart == "SUMMARY" || keyPart.startsWith("SUMMARY;") -> summary = valuePart
-                            keyPart == "DESCRIPTION" || keyPart.startsWith("DESCRIPTION;") -> description = valuePart
-                            keyPart == "DTSTART" || keyPart.startsWith("DTSTART;") -> {
-                                val (d, t) = parseDtStart(valuePart)
-                                eventDate = d
+                            keyUpper == "SUMMARY" || keyUpper.startsWith("SUMMARY;") -> summary = valuePart
+                            keyUpper == "DESCRIPTION" || keyUpper.startsWith("DESCRIPTION;") -> description = valuePart
+                            keyUpper == "RRULE" || keyUpper.startsWith("RRULE;") -> rrule = valuePart
+                            keyUpper == "DTSTART" || keyUpper.startsWith("DTSTART;") -> {
+                                val tzid = extractTzid(rawKey)
+                                val (d, t) = parseDtStart(valuePart, tzid, targetZone)
+                                startDate = d
                                 eventTime = t
                             }
                         }
@@ -98,19 +114,87 @@ object IcsParser {
         return result
     }
 
-    private fun parseDtStart(raw: String): Pair<String?, String?> {
-        val clean = raw.removeSuffix("Z").trim()
+    private fun extractTzid(rawKey: String): String? {
+        val parts = rawKey.split(";")
+        for (part in parts) {
+            val idx = part.indexOf('=')
+            if (idx > 0 && part.substring(0, idx).equals("TZID", ignoreCase = true)) {
+                return part.substring(idx + 1).trim().trim('"')
+            }
+        }
+        return null
+    }
+
+    private fun parseDtStart(
+        raw: String,
+        tzid: String?,
+        targetZone: ZoneId
+    ): Pair<LocalDate?, String?> {
+        val trimmed = raw.trim()
+        val isUtc = trimmed.endsWith("Z", ignoreCase = true)
+        val clean = if (isUtc) trimmed.dropLast(1) else trimmed
+
         return if (clean.length >= 15 && clean[8] == 'T') {
-            val dt = runCatching { LocalDateTime.parse(clean.substring(0, 15), basicDateTimeFmt) }.getOrNull()
-            if (dt != null) {
-                dt.toLocalDate().toString() to dt.toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm"))
-            } else null to null
+            val localDt = runCatching { LocalDateTime.parse(clean.substring(0, 15), basicDateTimeFmt) }.getOrNull()
+                ?: return null to null
+            val converted = when {
+                isUtc -> localDt.atZone(ZoneOffset.UTC).withZoneSameInstant(targetZone).toLocalDateTime()
+                !tzid.isNullOrBlank() -> {
+                    val srcZone = runCatching { ZoneId.of(tzid) }.getOrDefault(targetZone)
+                    localDt.atZone(srcZone).withZoneSameInstant(targetZone).toLocalDateTime()
+                }
+                else -> localDt
+            }
+            converted.toLocalDate() to converted.toLocalTime().format(timeOutFmt)
         } else if (clean.length >= 8) {
             val d = runCatching { LocalDate.parse(clean.substring(0, 8), basicDateFmt) }.getOrNull()
-            d?.toString() to null
+            d to null
         } else {
             null to null
         }
+    }
+
+    private fun expandOccurrences(
+        start: LocalDate,
+        rrule: String?,
+        referenceDate: LocalDate
+    ): List<LocalDate> {
+        if (rrule.isNullOrBlank()) return listOf(start)
+
+        val parts = rrule.split(";").mapNotNull { token ->
+            val eq = token.indexOf('=')
+            if (eq > 0) token.substring(0, eq).uppercase() to token.substring(eq + 1).uppercase() else null
+        }.toMap()
+
+        val freq = parts["FREQ"] ?: return listOf(start)
+        val interval = parts["INTERVAL"]?.toLongOrNull()?.coerceAtLeast(1L) ?: 1L
+        val maxCount = parts["COUNT"]?.toIntOrNull()?.coerceIn(1, 52)
+        val untilDate = parts["UNTIL"]?.take(8)?.let { runCatching { LocalDate.parse(it, basicDateFmt) }.getOrNull() }
+        val horizon = referenceDate.plusYears(1)
+        val effectiveEnd = if (untilDate != null && untilDate.isBefore(horizon)) untilDate else horizon
+
+        val out = mutableListOf<LocalDate>()
+        var current = start
+        var generated = 0
+        var safety = 0
+
+        while (!current.isAfter(effectiveEnd) && safety < 500) {
+            safety++
+            generated++
+            if (!current.isBefore(referenceDate) || current == start) {
+                out.add(current)
+                if (out.size >= 52) break
+            }
+            if (maxCount != null && generated >= maxCount) break
+            current = when (freq) {
+                "DAILY" -> current.plusDays(interval)
+                "WEEKLY" -> current.plusWeeks(interval)
+                "MONTHLY" -> current.plusMonths(interval)
+                "YEARLY" -> current.plusYears(interval)
+                else -> break
+            }
+        }
+        return out.ifEmpty { listOf(start) }
     }
 
     private fun unfoldLines(content: String): List<String> {
