@@ -399,7 +399,7 @@ class CloverRepository(
                 val matchNotif = ActivityNotification(
                     id = "match-${newlyMatched.id}",
                     coupleCode = code,
-                    kind = NotificationKind.DATE_MATCH,
+                    kind = NotificationKind.MATCH,
                     title = "It's a Date Match!",
                     message = "You both swiped yes on ${newlyMatched.title}",
                     senderRole = s.activeRole.other()

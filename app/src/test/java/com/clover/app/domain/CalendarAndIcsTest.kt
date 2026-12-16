@@ -125,4 +125,55 @@ class CalendarAndIcsTest {
         )
         assertTrue(imported.any { it.eventDate == "2027-06-15" })
     }
+
+    @Test
+    fun `ics import supports BYDAY, EXDATE, RECURRENCE-ID, 31st monthly, and huge INTERVAL safely`() {
+        val ics = """
+            BEGIN:VCALENDAR
+            VERSION:2.0
+            BEGIN:VEVENT
+            UID:mw@test
+            DTSTART;VALUE=DATE:20261214
+            RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=4
+            EXDATE;VALUE=DATE:20261216
+            SUMMARY:Gym Together
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:mw@test
+            RECURRENCE-ID;VALUE=DATE:20261221
+            DTSTART;VALUE=DATE:20261222
+            SUMMARY:Gym Moved Tuesday
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:m31@test
+            DTSTART;VALUE=DATE:20270131
+            RRULE:FREQ=MONTHLY;COUNT=3
+            SUMMARY:Month End Review
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:huge@test
+            DTSTART;VALUE=DATE:20261215
+            RRULE:FREQ=YEARLY;INTERVAL=999999999999
+            SUMMARY:Extreme Interval
+            END:VEVENT
+            END:VCALENDAR
+        """.trimIndent()
+
+        val imported = IcsParser.importEvents(
+            icsContent = ics,
+            coupleCode = "CLVR26",
+            referenceDate = LocalDate.of(2026, 12, 14)
+        )
+
+        val gymDates = imported.filter { it.title == "Gym Together" }.map { it.eventDate }
+        // Dec 14 (Mon), Dec 16 excluded by EXDATE, Dec 21 overridden by RECURRENCE-ID, Dec 23 (Wed)
+        assertEquals(listOf("2026-12-14", "2026-12-23"), gymDates)
+        assertTrue(imported.any { it.title == "Gym Moved Tuesday" && it.eventDate == "2026-12-22" })
+
+        val monthEndDates = imported.filter { it.title == "Month End Review" }.map { it.eventDate }
+        // Jan 31, skips Feb, Mar 31, skips Apr, May 31
+        assertEquals(listOf("2027-01-31", "2027-03-31", "2027-05-31"), monthEndDates)
+
+        assertTrue(imported.any { it.title == "Extreme Interval" })
+    }
 }

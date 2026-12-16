@@ -145,8 +145,12 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun importIcs(content: String) = viewModelScope.launch {
-        val count = repo.importCalendarIcs(content)
-        showStatus(if (count > 0) "Imported $count calendar event(s)" else "No events found in .ics file")
+        val result = runCatching { repo.importCalendarIcs(content) }
+        result.onSuccess { count ->
+            showStatus(if (count > 0) "Imported $count calendar event(s)" else "No events found in .ics file")
+        }.onFailure {
+            showStatus("Could not parse .ics file")
+        }
     }
 
     suspend fun exportIcs(): String = repo.exportCalendarIcs()
