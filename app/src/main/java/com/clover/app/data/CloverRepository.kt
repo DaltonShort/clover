@@ -391,9 +391,28 @@ class CloverRepository(
 
             val remoteD = supabase.fetchDateIdeas(url, key, code)
             val localD = db.dateIdeaDao().getAll().map { it.toDomain().copy(coupleCode = code) }
+            val previouslyMatchedIds = localD.filter { it.isMutualMatch() }.map { it.id }.toSet()
             val mergedD = SyncMerger.mergeDateIdeas(localD, remoteD)
             db.dateIdeaDao().upsertAll(mergedD.map { it.toEntity() })
             supabase.upsertDateIdeas(url, key, mergedD.filter { it.updatedAt > 1L })
+            mergedD.filter { it.isMutualMatch() && !it.deleted && it.id !in previouslyMatchedIds }.forEach { newlyMatched ->
+                val matchNotif = ActivityNotification(
+                    id = "match-${newlyMatched.id}",
+                    coupleCode = code,
+                    kind = NotificationKind.DATE_MATCH,
+                    title = "It's a Date Match!",
+                    message = "You both swiped yes on ${newlyMatched.title}",
+                    senderRole = s.activeRole.other()
+                )
+                db.activityNotificationDao().upsert(matchNotif.toEntity())
+                NotificationHelper.showNotification(
+                    context = context,
+                    channelId = NotificationHelper.CHANNEL_NUDGES,
+                    notificationId = matchNotif.id.hashCode(),
+                    title = matchNotif.title,
+                    message = matchNotif.message
+                )
+            }
 
             val remoteN = supabase.fetchNotifications(url, key, code)
             val localN = db.activityNotificationDao().getAll().map { it.toDomain().copy(coupleCode = code) }
