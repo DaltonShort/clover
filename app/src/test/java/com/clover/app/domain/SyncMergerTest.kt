@@ -38,4 +38,32 @@ class SyncMergerTest {
         assertEquals(6, generated.length)
         assertTrue(generated.all { it in 'A'..'Z' || it in '2'..'9' })
     }
+
+    @Test
+    fun `mergeDateIdeas preserves concurrent votes from both partners to form a match`() {
+        val local = listOf(
+            DateIdea("d1", "C", "Sushi", DateCategory.RESTAURANT, partnerAVote = SwipeVote.NONE, partnerBVote = SwipeVote.YES, updatedAt = 500L)
+        )
+        val remote = listOf(
+            DateIdea("d1", "C", "Sushi", DateCategory.RESTAURANT, partnerAVote = SwipeVote.YES, partnerBVote = SwipeVote.NONE, updatedAt = 400L)
+        )
+
+        val merged = SyncMerger.mergeDateIdeas(local, remote)
+        assertEquals(1, merged.size)
+        assertTrue(merged[0].isMutualMatch())
+    }
+
+    @Test
+    fun `mergeNotificationsLocalState keeps local read and deleted flags intact`() {
+        val local = listOf(
+            ActivityNotification("n1", "C", "From Dalton", "Thinking about you ❤️", NotificationKind.NUDGE, read = true, deleted = true)
+        )
+        val remote = listOf(
+            ActivityNotification("n1", "C", "From Dalton", "Thinking about you ❤️", NotificationKind.NUDGE, read = false, deleted = false)
+        )
+
+        val merged = SyncMerger.mergeNotificationsLocalState(local, remote)
+        assertTrue(merged[0].read)
+        assertTrue(merged[0].deleted)
+    }
 }

@@ -26,6 +26,8 @@ import com.clover.app.widget.MilestoneWidgetProvider
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
 import java.util.UUID
 
@@ -36,6 +38,7 @@ class CloverRepository(
     private val places: PlaceDiscoveryService = PlaceDiscoveryService(),
     private val supabase: SupabaseRestClient = SupabaseRestClient()
 ) {
+    private val syncMutex = Mutex()
     val settings: StateFlow<CloverSettings> = prefs.settings
 
     val milestones: Flow<List<Milestone>> = db.milestoneDao().observeActive().map { list -> list.map { it.toDomain() } }
@@ -49,12 +52,13 @@ class CloverRepository(
         if (current.seeded) return
         val code = current.coupleCode
         val today = LocalDate.now()
-        val now = System.currentTimeMillis()
+        // Use epoch timestamp 1L for starter seed records so any real edit/delete on another phone always wins on sync.
+        val seedTimestamp = 1L
 
         db.milestoneDao().upsertAll(
             listOf(
-                Milestone("seed_m1", code, "Wedding Anniversary", today.plusDays(64).minusYears(1).toString(), "rings", true, now),
-                Milestone("seed_m2", code, "Dating Anniversary", today.plusDays(140).minusYears(3).toString(), "heart", true, now)
+                Milestone("seed_m1", code, "Wedding Anniversary", today.plusDays(64).minusYears(1).toString(), "rings", true, seedTimestamp),
+                Milestone("seed_m2", code, "Dating Anniversary", today.plusDays(140).minusYears(3).toString(), "heart", true, seedTimestamp)
             ).map { it.toEntity() }
         )
 
@@ -69,7 +73,7 @@ class CloverRepository(
                     notes = "Try somewhere cozy",
                     ownerTag = OwnerTag.BOTH,
                     reminderMinutesBefore = 60,
-                    updatedAt = now
+                    updatedAt = seedTimestamp
                 ),
                 CalendarEvent(
                     id = "seed_e2",
@@ -80,18 +84,18 @@ class CloverRepository(
                     notes = "Grab fresh flowers & sourdough",
                     ownerTag = OwnerTag.BOTH,
                     reminderMinutesBefore = 30,
-                    updatedAt = now
+                    updatedAt = seedTimestamp
                 )
             ).map { it.toEntity() }
         )
 
         db.listItemDao().upsertAll(
             listOf(
-                ListItem("seed_l1", code, "Groceries", "Fresh herbs & basil", false, PartnerRole.PARTNER_A, now),
-                ListItem("seed_l2", code, "Groceries", "Sourdough bread", false, PartnerRole.PARTNER_B, now - 1),
-                ListItem("seed_l3", code, "Groceries", "Oat milk & coffee beans", false, PartnerRole.PARTNER_A, now - 2),
-                ListItem("seed_l4", code, "Home To-Do", "Plan weekend getaway", false, PartnerRole.PARTNER_B, now - 3),
-                ListItem("seed_l5", code, "Home To-Do", "Water the houseplants", false, PartnerRole.PARTNER_A, now - 4)
+                ListItem("seed_l1", code, "Groceries", "Fresh herbs & basil", false, PartnerRole.PARTNER_A, seedTimestamp),
+                ListItem("seed_l2", code, "Groceries", "Sourdough bread", false, PartnerRole.PARTNER_B, seedTimestamp),
+                ListItem("seed_l3", code, "Groceries", "Oat milk & coffee beans", false, PartnerRole.PARTNER_A, seedTimestamp),
+                ListItem("seed_l4", code, "Home To-Do", "Plan weekend getaway", false, PartnerRole.PARTNER_B, seedTimestamp),
+                ListItem("seed_l5", code, "Home To-Do", "Water the houseplants", false, PartnerRole.PARTNER_A, seedTimestamp)
             ).map { it.toEntity() }
         )
 
@@ -107,7 +111,7 @@ class CloverRepository(
                     reviewCount = 310,
                     priceLevel = "$",
                     partnerBVote = SwipeVote.YES, // Ready to trigger an instant match on right-swipe!
-                    updatedAt = now
+                    updatedAt = seedTimestamp
                 ),
                 DateIdea(
                     id = "seed_d2",
@@ -118,7 +122,7 @@ class CloverRepository(
                     rating = 4.7,
                     reviewCount = 520,
                     priceLevel = "$$",
-                    updatedAt = now - 1
+                    updatedAt = seedTimestamp
                 ),
                 DateIdea(
                     id = "seed_d3",
@@ -129,7 +133,7 @@ class CloverRepository(
                     rating = 4.9,
                     reviewCount = 190,
                     priceLevel = "$$",
-                    updatedAt = now - 2
+                    updatedAt = seedTimestamp
                 ),
                 DateIdea(
                     id = "seed_d4",
@@ -139,7 +143,7 @@ class CloverRepository(
                     notes = "Cook from scratch with candles & playlist",
                     rating = 5.0,
                     priceLevel = "$",
-                    updatedAt = now - 3
+                    updatedAt = seedTimestamp
                 )
             ).map { it.toEntity() }
         )
@@ -151,9 +155,9 @@ class CloverRepository(
                 title = "Welcome to Clover",
                 message = "Try swiping on Date Match, sending a 'Thinking about you ❤️' nudge, or adding your real anniversaries!",
                 kind = NotificationKind.INFO,
-                createdAt = now,
+                createdAt = System.currentTimeMillis(),
                 read = false,
-                updatedAt = now
+                updatedAt = seedTimestamp
             ).toEntity()
         )
 
@@ -239,7 +243,15 @@ class CloverRepository(
         val s = settings.value
         val result = DateMatchEngine.applySwipe(idea, s.activeRole, liked)
         db.dateIdeaDao().upsert(result.updatedIdea.toEntity())
-        pushIfConfigured { url, key -> supabase.upsertDateIdeas(url, key, listOf(result.updatedIdea)) }
+        val myVote = result.updatedIdea.voteFor(s.activeRole)
+        pushIfConfigured { url, key ->
+            // Patch only this partner's vote column so we never erase the other partner's concurrent swipe.
+            runCatching {
+                supabase.patchDateIdeaVote(url, key, result.updatedIdea.id, s.activeRole, myVote, result.updatedIdea.updatedAt)
+            }.onFailure {
+                supabase.upsertDateIdeas(url, key, listOf(result.updatedIdea))
+            }
+        }
 
         if (result.becameMatch) {
             val notif = ActivityNotification(
@@ -317,12 +329,13 @@ class CloverRepository(
     }
 
     suspend fun markNotificationRead(notif: ActivityNotification) {
+        // Keep read status local to this phone so reading a nudge never suppresses it on the partner's phone.
         val updated = notif.copy(read = true, updatedAt = System.currentTimeMillis())
         db.activityNotificationDao().upsert(updated.toEntity())
-        pushIfConfigured { url, key -> supabase.upsertNotifications(url, key, listOf(updated)) }
     }
 
     suspend fun clearReadNotifications() {
+        // Keep dismissal local to this phone so clearing the feed never erases the partner's notifications.
         val now = System.currentTimeMillis()
         val toClear = db.activityNotificationDao().getAll()
             .map { it.toDomain() }
@@ -330,7 +343,6 @@ class CloverRepository(
             .map { it.copy(deleted = true, updatedAt = now) }
         if (toClear.isEmpty()) return
         db.activityNotificationDao().upsertAll(toClear.map { it.toEntity() })
-        pushIfConfigured { url, key -> supabase.upsertNotifications(url, key, toClear) }
     }
 
     private suspend fun saveNotification(notif: ActivityNotification) {
@@ -338,64 +350,72 @@ class CloverRepository(
         pushIfConfigured { url, key -> supabase.upsertNotifications(url, key, listOf(notif)) }
     }
 
+    suspend fun rescheduleAllReminders() {
+        db.calendarEventDao().getAll()
+            .map { it.toDomain() }
+            .filter { !it.deleted && it.reminderMinutesBefore != null }
+            .forEach { ReminderScheduler.schedule(context, it) }
+    }
+
     // --- Two-Phone Supabase Sync ---
-    suspend fun syncNow(): Result<String> = runCatching {
-        val s = settings.value
-        if (!s.isSupabaseConfigured) {
-            return Result.failure(IllegalStateException("Add Supabase URL & Anon Key in Settings to enable two-phone sync."))
+    suspend fun syncNow(): Result<String> = syncMutex.withLock {
+        runCatching {
+            val s = settings.value
+            if (!s.isSupabaseConfigured) {
+                return@withLock Result.failure(IllegalStateException("Add Supabase URL & Anon Key in Settings to enable two-phone sync."))
+            }
+            val url = s.supabaseUrl
+            val key = s.supabaseAnonKey
+            val code = s.coupleCode
+
+            // Fetch remote snapshots first, then re-read fresh local Room state right before merging
+            // so any local edit saved during network I/O is never reverted.
+            val remoteM = supabase.fetchMilestones(url, key, code)
+            val localM = db.milestoneDao().getAll().map { it.toDomain().copy(coupleCode = code) }
+            val mergedM = SyncMerger.mergeByUpdatedAt(localM, remoteM, { it.id }, { it.updatedAt })
+            db.milestoneDao().upsertAll(mergedM.map { it.toEntity() })
+            supabase.upsertMilestones(url, key, mergedM.filter { it.updatedAt > 1L })
+
+            val remoteE = supabase.fetchCalendarEvents(url, key, code)
+            val localE = db.calendarEventDao().getAll().map { it.toDomain().copy(coupleCode = code) }
+            val mergedE = SyncMerger.mergeByUpdatedAt(localE, remoteE, { it.id }, { it.updatedAt })
+            db.calendarEventDao().upsertAll(mergedE.map { it.toEntity() })
+            mergedE.forEach { ReminderScheduler.schedule(context, it) }
+            supabase.upsertCalendarEvents(url, key, mergedE.filter { it.updatedAt > 1L })
+
+            val remoteL = supabase.fetchListItems(url, key, code)
+            val localL = db.listItemDao().getAll().map { it.toDomain().copy(coupleCode = code) }
+            val mergedL = SyncMerger.mergeByUpdatedAt(localL, remoteL, { it.id }, { it.updatedAt })
+            db.listItemDao().upsertAll(mergedL.map { it.toEntity() })
+            supabase.upsertListItems(url, key, mergedL.filter { it.updatedAt > 1L })
+
+            val remoteD = supabase.fetchDateIdeas(url, key, code)
+            val localD = db.dateIdeaDao().getAll().map { it.toDomain().copy(coupleCode = code) }
+            val mergedD = SyncMerger.mergeDateIdeas(localD, remoteD)
+            db.dateIdeaDao().upsertAll(mergedD.map { it.toEntity() })
+            supabase.upsertDateIdeas(url, key, mergedD.filter { it.updatedAt > 1L })
+
+            val remoteN = supabase.fetchNotifications(url, key, code)
+            val localN = db.activityNotificationDao().getAll().map { it.toDomain().copy(coupleCode = code) }
+            val localNIds = localN.map { it.id }.toSet()
+            remoteN.filter { it.id !in localNIds && !it.deleted && it.senderRole != s.activeRole }.forEach { incoming ->
+                NotificationHelper.showNotification(
+                    context = context,
+                    channelId = NotificationHelper.CHANNEL_NUDGES,
+                    notificationId = incoming.id.hashCode(),
+                    title = incoming.title,
+                    message = incoming.message
+                )
+            }
+            val mergedN = SyncMerger.mergeNotificationsLocalState(localN, remoteN)
+            db.activityNotificationDao().upsertAll(mergedN.map { it.toEntity() })
+            // Only push newly created non-seed notifications (never push local read/deleted flags).
+            val remoteNIds = remoteN.map { it.id }.toSet()
+            supabase.upsertNotifications(url, key, localN.filter { it.id !in remoteNIds && it.updatedAt > 1L && !it.deleted })
+
+            MilestoneWidgetProvider.requestRefresh(context)
+            "Synced with couple space $code"
         }
-        val url = s.supabaseUrl
-        val key = s.supabaseAnonKey
-        val code = s.coupleCode
-
-        // 1. Milestones
-        val localM = db.milestoneDao().getAll().map { it.toDomain().copy(coupleCode = code) }
-        val remoteM = supabase.fetchMilestones(url, key, code)
-        val mergedM = SyncMerger.mergeByUpdatedAt(localM, remoteM, { it.id }, { it.updatedAt })
-        db.milestoneDao().upsertAll(mergedM.map { it.toEntity() })
-        supabase.upsertMilestones(url, key, mergedM)
-
-        // 2. Calendar Events
-        val localE = db.calendarEventDao().getAll().map { it.toDomain().copy(coupleCode = code) }
-        val remoteE = supabase.fetchCalendarEvents(url, key, code)
-        val mergedE = SyncMerger.mergeByUpdatedAt(localE, remoteE, { it.id }, { it.updatedAt })
-        db.calendarEventDao().upsertAll(mergedE.map { it.toEntity() })
-        mergedE.forEach { ReminderScheduler.schedule(context, it) }
-        supabase.upsertCalendarEvents(url, key, mergedE)
-
-        // 3. List Items
-        val localL = db.listItemDao().getAll().map { it.toDomain().copy(coupleCode = code) }
-        val remoteL = supabase.fetchListItems(url, key, code)
-        val mergedL = SyncMerger.mergeByUpdatedAt(localL, remoteL, { it.id }, { it.updatedAt })
-        db.listItemDao().upsertAll(mergedL.map { it.toEntity() })
-        supabase.upsertListItems(url, key, mergedL)
-
-        // 4. Date Ideas
-        val localD = db.dateIdeaDao().getAll().map { it.toDomain().copy(coupleCode = code) }
-        val remoteD = supabase.fetchDateIdeas(url, key, code)
-        val mergedD = SyncMerger.mergeByUpdatedAt(localD, remoteD, { it.id }, { it.updatedAt })
-        db.dateIdeaDao().upsertAll(mergedD.map { it.toEntity() })
-        supabase.upsertDateIdeas(url, key, mergedD)
-
-        // 5. Activity Notifications (alert phone on newly arrived partner nudges/matches)
-        val localN = db.activityNotificationDao().getAll().map { it.toDomain().copy(coupleCode = code) }
-        val localNIds = localN.map { it.id }.toSet()
-        val remoteN = supabase.fetchNotifications(url, key, code)
-        remoteN.filter { it.id !in localNIds && !it.deleted && !it.read }.forEach { incoming ->
-            NotificationHelper.showNotification(
-                context = context,
-                channelId = NotificationHelper.CHANNEL_NUDGES,
-                notificationId = incoming.id.hashCode(),
-                title = incoming.title,
-                message = incoming.message
-            )
-        }
-        val mergedN = SyncMerger.mergeByUpdatedAt(localN, remoteN, { it.id }, { it.updatedAt })
-        db.activityNotificationDao().upsertAll(mergedN.map { it.toEntity() })
-        supabase.upsertNotifications(url, key, mergedN)
-
-        MilestoneWidgetProvider.requestRefresh(context)
-        "Synced with couple space $code"
     }
 
     private suspend fun pushIfConfigured(block: suspend (String, String) -> Unit) {

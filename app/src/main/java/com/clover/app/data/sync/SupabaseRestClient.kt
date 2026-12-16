@@ -88,6 +88,7 @@ private data class ActivityNotificationDto(
     val title: String,
     val message: String,
     val kind: String = "INFO",
+    @SerialName("sender_role") val senderRole: String = "PARTNER_A",
     @SerialName("created_at") val createdAt: Long,
     val read: Boolean = false,
     @SerialName("updated_at") val updatedAt: Long,
@@ -177,6 +178,28 @@ class SupabaseRestClient(
         upsertRows(url, key, "date_ideas", json.encodeToString(dtos))
     }
 
+    suspend fun patchDateIdeaVote(
+        url: String,
+        key: String,
+        ideaId: String,
+        role: PartnerRole,
+        vote: SwipeVote,
+        updatedAt: Long
+    ) = withContext(Dispatchers.IO) {
+        val column = if (role == PartnerRole.PARTNER_A) "partner_a_vote" else "partner_b_vote"
+        val bodyJson = """{"$column":"${vote.name}","updated_at":$updatedAt}"""
+        val encodedId = URLEncoder.encode(ideaId, "UTF-8")
+        val req = Request.Builder()
+            .url("${url.trimEnd('/')}/rest/v1/date_ideas?id=eq.$encodedId")
+            .header("apikey", key)
+            .header("Authorization", "Bearer $key")
+            .patch(bodyJson.toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Supabase PATCH date_ideas failed (${resp.code})")
+        }
+    }
+
     suspend fun fetchNotifications(url: String, key: String, coupleCode: String): List<ActivityNotification> =
         getRows<ActivityNotificationDto>(url, key, "activity_notifications", coupleCode).map {
             ActivityNotification(
@@ -185,6 +208,7 @@ class SupabaseRestClient(
                 title = it.title,
                 message = it.message,
                 kind = runCatching { NotificationKind.valueOf(it.kind) }.getOrDefault(NotificationKind.INFO),
+                senderRole = runCatching { PartnerRole.valueOf(it.senderRole) }.getOrDefault(PartnerRole.PARTNER_A),
                 createdAt = it.createdAt,
                 read = it.read,
                 updatedAt = it.updatedAt,
@@ -197,7 +221,7 @@ class SupabaseRestClient(
         val dtos = items.map {
             ActivityNotificationDto(
                 it.id, it.coupleCode, it.title, it.message, it.kind.name,
-                it.createdAt, it.read, it.updatedAt, it.deleted
+                it.senderRole.name, it.createdAt, false, it.updatedAt, false
             )
         }
         upsertRows(url, key, "activity_notifications", json.encodeToString(dtos))

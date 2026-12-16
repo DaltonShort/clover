@@ -71,7 +71,8 @@ create table if not exists public.activity_notifications (
     couple_code text not null,
     title text not null,
     message text not null,
-    kind text not null default 'INFO',      -- MATCH | CALENDAR | MILESTONE | INFO
+    kind text not null default 'INFO',      -- NUDGE | MATCH | CALENDAR | MILESTONE | INFO
+    sender_role text not null default 'PARTNER_A',
     created_at bigint not null,
     read boolean not null default false,
     updated_at bigint not null,
