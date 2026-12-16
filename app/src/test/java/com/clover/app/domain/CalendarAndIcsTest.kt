@@ -1,0 +1,96 @@
+package com.clover.app.domain
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.time.YearMonth
+
+class CalendarAndIcsTest {
+
+    @Test
+    fun `month grid has leading blanks matching first day of week (Sunday start)`() {
+        // Dec 2026 starts on Tuesday (index 2 when Sunday = 0)
+        val grid = CalendarEngine.buildMonthGrid(YearMonth.of(2026, 12))
+        assertEquals(null, grid[0])
+        assertEquals(null, grid[1])
+        assertEquals(LocalDate.of(2026, 12, 1), grid[2])
+        assertEquals(LocalDate.of(2026, 12, 31), grid[32])
+    }
+
+    @Test
+    fun `eventsForDate filters deleted events and sorts by time`() {
+        val events = listOf(
+            CalendarEvent("1", "C", "Dinner", "2026-12-20", "19:00", ownerTag = OwnerTag.BOTH),
+            CalendarEvent("2", "C", "Coffee", "2026-12-20", "09:30", ownerTag = OwnerTag.PARTNER_A),
+            CalendarEvent("3", "C", "All day", "2026-12-20", null, ownerTag = OwnerTag.PARTNER_B),
+            CalendarEvent("4", "C", "Deleted", "2026-12-20", "12:00", deleted = true)
+        )
+        val dayEvents = CalendarEngine.eventsForDate(events, LocalDate.of(2026, 12, 20))
+        assertEquals(listOf("All day", "Coffee", "Dinner"), dayEvents.map { it.title })
+    }
+
+    @Test
+    fun `ics export and import round trips timed and all-day events`() {
+        val original = listOf(
+            CalendarEvent(
+                id = "evt-1",
+                coupleCode = "CLVR26",
+                title = "Anniversary Dinner",
+                eventDate = "2026-12-20",
+                eventTime = "18:30",
+                notes = "Dress nice, bring flowers",
+                ownerTag = OwnerTag.BOTH,
+                reminderMinutesBefore = 60
+            ),
+            CalendarEvent(
+                id = "evt-2",
+                coupleCode = "CLVR26",
+                title = "Mountain Weekend",
+                eventDate = "2026-12-26",
+                eventTime = null,
+                notes = "Cabin getaway",
+                ownerTag = OwnerTag.BOTH
+            )
+        )
+
+        val ics = IcsParser.exportEvents(original)
+        assertTrue(ics.contains("BEGIN:VCALENDAR"))
+        assertTrue(ics.contains("SUMMARY:Anniversary Dinner"))
+        assertTrue(ics.contains("DTSTART;VALUE=DATE:20261226"))
+
+        val imported = IcsParser.importEvents(ics, coupleCode = "CLVR26")
+        assertEquals(2, imported.size)
+        assertEquals("Anniversary Dinner", imported[0].title)
+        assertEquals("2026-12-20", imported[0].eventDate)
+        assertEquals("18:30", imported[0].eventTime)
+        assertEquals("Dress nice, bring flowers", imported[0].notes)
+        assertEquals("Mountain Weekend", imported[1].title)
+        assertEquals("2026-12-26", imported[1].eventDate)
+        assertEquals(null, imported[1].eventTime)
+    }
+
+    @Test
+    fun `ics import handles Google Calendar UTC timestamp and escaped commas`() {
+        val googleIcs = """
+            BEGIN:VCALENDAR
+            VERSION:2.0
+            PRODID:-//Google Inc//Google Calendar 70.9054//EN
+            BEGIN:VEVENT
+            UID:abc123@google.com
+            DTSTART:20261224T170000Z
+            DTEND:20261224T183000Z
+            SUMMARY:Christmas Eve\, Family Dinner
+            DESCRIPTION:Bring pie\nArrive early
+            END:VEVENT
+            END:VCALENDAR
+        """.trimIndent()
+
+        val imported = IcsParser.importEvents(googleIcs, coupleCode = "CLVR26")
+        assertEquals(1, imported.size)
+        assertEquals("Christmas Eve, Family Dinner", imported[0].title)
+        assertEquals("2026-12-24", imported[0].eventDate)
+        assertEquals("17:00", imported[0].eventTime)
+        assertEquals("Bring pie\nArrive early", imported[0].notes)
+    }
+}

@@ -1,0 +1,304 @@
+package com.clover.app
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.clover.app.domain.OwnerTag
+import com.clover.app.ui.CloverViewModel
+import com.clover.app.ui.calendar.CalendarScreen
+import com.clover.app.ui.dates.DateMatchScreen
+import com.clover.app.ui.home.HomeScreen
+import com.clover.app.ui.lists.ListsScreen
+import com.clover.app.ui.settings.SettingsScreen
+import com.clover.app.ui.theme.CloverTheme
+import java.time.LocalDate
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: CloverViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val settings by viewModel.settings.collectAsState()
+            CloverTheme(themeMode = settings.themeMode) {
+                CloverAppRoot(viewModel = viewModel)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CloverAppRoot(viewModel: CloverViewModel) {
+    val context = LocalContext.current
+    val settings by viewModel.settings.collectAsState()
+    val milestones by viewModel.milestones.collectAsState()
+    val events by viewModel.calendarEvents.collectAsState()
+    val listItems by viewModel.listItems.collectAsState()
+    val dateIdeas by viewModel.dateIdeas.collectAsState()
+    val notifications by viewModel.notifications.collectAsState()
+    val statusBanner by viewModel.statusBanner.collectAsState()
+    val matchedCelebration by viewModel.matchedCelebration.collectAsState()
+    val isDiscovering by viewModel.isDiscovering.collectAsState()
+    val isSyncing by viewModel.isSyncing.collectAsState()
+
+    var currentTab by remember { mutableIntStateOf(0) }
+    var showSettings by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    // Request Android 13+ notification permission once for reminders & nudges
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    LaunchedEffect(statusBanner) {
+        statusBanner?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearStatus()
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = if (showSettings) "Settings" else "Clover",
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+                },
+                navigationIcon = {
+                    if (showSettings) {
+                        IconButton(onClick = { showSettings = false }) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        }
+                    }
+                },
+                actions = {
+                    if (!showSettings) {
+                        if (settings.isSupabaseConfigured) {
+                            IconButton(onClick = { viewModel.syncNow() }, enabled = !isSyncing) {
+                                Icon(Icons.Rounded.Sync, contentDescription = "Sync now")
+                            }
+                        }
+                        IconButton(onClick = { showSettings = true }) {
+                            Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.primary
+                )
+            )
+        },
+        bottomBar = {
+            if (!showSettings) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    NavigationBarItem(
+                        selected = currentTab == 0,
+                        onClick = { currentTab = 0 },
+                        icon = { Icon(Icons.Rounded.Home, contentDescription = "Home") },
+                        label = { Text("Home") }
+                    )
+                    NavigationBarItem(
+                        selected = currentTab == 1,
+                        onClick = { currentTab = 1 },
+                        icon = { Icon(Icons.Rounded.CalendarMonth, contentDescription = "Calendar") },
+                        label = { Text("Calendar") }
+                    )
+                    NavigationBarItem(
+                        selected = currentTab == 2,
+                        onClick = { currentTab = 2 },
+                        icon = { Icon(Icons.Rounded.Favorite, contentDescription = "Dates") },
+                        label = { Text("Dates") }
+                    )
+                    NavigationBarItem(
+                        selected = currentTab == 3,
+                        onClick = { currentTab = 3 },
+                        icon = { Icon(Icons.Rounded.Checklist, contentDescription = "Lists") },
+                        label = { Text("Lists") }
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            if (showSettings) {
+                SettingsScreen(
+                    settings = settings,
+                    isSyncing = isSyncing,
+                    onSaveSettings = { code, role, nameA, nameB, theme, url, key, placesKey ->
+                        viewModel.updateSettings(code, role, nameA, nameB, theme, url, key, placesKey)
+                    },
+                    onSyncNow = { viewModel.syncNow() },
+                    onSwitchPerspective = { viewModel.switchLocalPerspective() }
+                )
+            } else {
+                when (currentTab) {
+                    0 -> HomeScreen(
+                        settings = settings,
+                        milestones = milestones,
+                        events = events,
+                        listItems = listItems,
+                        dateIdeas = dateIdeas,
+                        notifications = notifications,
+                        onSendNudge = { viewModel.sendNudge(it) },
+                        onSaveMilestone = { title, date, repeat -> viewModel.saveMilestone(title, date, repeat) },
+                        onDeleteMilestone = { viewModel.deleteMilestone(it) },
+                        onMarkNotificationRead = { viewModel.markNotificationRead(it) },
+                        onClearNotifications = { viewModel.clearNotifications() },
+                        onNavigateTab = { currentTab = it }
+                    )
+                    1 -> CalendarScreen(
+                        settings = settings,
+                        events = events,
+                        onSaveEvent = { title, date, time, notes, owner, rem ->
+                            viewModel.saveEvent(title, date, time, notes, owner, rem)
+                        },
+                        onDeleteEvent = { viewModel.deleteEvent(it) },
+                        onImportIcs = { viewModel.importIcs(it) },
+                        onExportIcs = { viewModel.exportIcs() },
+                        onShowMessage = { viewModel.showStatus(it) }
+                    )
+                    2 -> DateMatchScreen(
+                        settings = settings,
+                        ideas = dateIdeas,
+                        isDiscovering = isDiscovering,
+                        onSwipe = { idea, liked -> viewModel.swipeIdea(idea, liked) },
+                        onAddCustomIdea = { title, cat, city, notes -> viewModel.addCustomDateIdea(title, cat, city, notes) },
+                        onDiscoverPlaces = { city, lat, lon, cat -> viewModel.discoverPlaces(city, lat, lon, cat) },
+                        onToggleCompleted = { viewModel.toggleDateCompleted(it) },
+                        onScheduleMatch = { idea ->
+                            viewModel.saveEvent(
+                                title = idea.title,
+                                eventDate = LocalDate.now().plusDays(2).toString(),
+                                eventTime = "18:30",
+                                notes = listOfNotNull(idea.address.takeIf { it.isNotBlank() }, idea.notes.takeIf { it.isNotBlank() }).joinToString(" — "),
+                                ownerTag = OwnerTag.BOTH,
+                                reminderMinutesBefore = 60
+                            )
+                            currentTab = 1
+                        },
+                        onShowMessage = { viewModel.showStatus(it) }
+                    )
+                    3 -> ListsScreen(
+                        settings = settings,
+                        items = listItems,
+                        onAddItem = { listName, title -> viewModel.addListItem(listName, title) },
+                        onToggleItem = { viewModel.toggleListItem(it) },
+                        onClearCompleted = { viewModel.clearCompleted(it) }
+                    )
+                }
+            }
+        }
+    }
+
+    matchedCelebration?.let { matched ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissMatchCelebration() },
+            title = { Text("It's a Match! ❤️") },
+            text = {
+                Column {
+                    Text(
+                        text = "You and ${settings.otherPartnerName} both swiped yes on:",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = matched.title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                    Text(
+                        text = "Saved to your Matched Collection.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.dismissMatchCelebration()
+                    viewModel.saveEvent(
+                        title = matched.title,
+                        eventDate = LocalDate.now().plusDays(2).toString(),
+                        eventTime = "18:30",
+                        notes = matched.address.ifBlank { matched.notes },
+                        ownerTag = OwnerTag.BOTH,
+                        reminderMinutesBefore = 60
+                    )
+                }) {
+                    Text("Schedule It")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissMatchCelebration() }) {
+                    Text("Keep Swiping")
+                }
+            }
+        )
+    }
+}
