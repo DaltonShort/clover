@@ -27,8 +27,21 @@ jobs:
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --console=plain
 
+      - name: Decode persistent release keystore (if configured)
+        env:
+          CLOVER_KEYSTORE_BASE64: ${{ secrets.CLOVER_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$CLOVER_KEYSTORE_BASE64" ]; then
+            echo "$CLOVER_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/clover-release.jks"
+            echo "CLOVER_KEYSTORE_PATH=${{ runner.temp }}/clover-release.jks" >> "$GITHUB_ENV"
+          fi
+
       - name: Assemble release APK
-        run: ./gradlew assembleRelease --console=plain
+        env:
+          CLOVER_KEYSTORE_PASSWORD: ${{ secrets.CLOVER_KEYSTORE_PASSWORD }}
+          CLOVER_KEY_ALIAS: ${{ secrets.CLOVER_KEY_ALIAS }}
+          CLOVER_KEY_PASSWORD: ${{ secrets.CLOVER_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease -PversionCode=$((100 + ${{ github.run_number }})) -PversionName=1.1.${{ github.run_number }} --console=plain
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk clover-android.apk
@@ -43,7 +56,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Clover v1.0.${{ github.run_number }}
+          tag_name: v1.1.${{ github.run_number }}
+          name: Clover v1.1.${{ github.run_number }}
           files: clover-android.apk
           generate_release_notes: true

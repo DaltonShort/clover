@@ -3,9 +3,12 @@ package com.clover.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.clover.app.BuildConfig
 import com.clover.app.CloverApplication
 import com.clover.app.data.CloverRepository
 import com.clover.app.data.local.CloverSettings
+import com.clover.app.data.update.AppUpdater
+import com.clover.app.data.update.ReleaseInfo
 import com.clover.app.domain.ActivityNotification
 import com.clover.app.domain.CalendarEvent
 import com.clover.app.domain.DateCategory
@@ -24,8 +27,18 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
 
+data class UpdateUiState(
+    val currentVersion: String = BuildConfig.VERSION_NAME,
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Int = 0,
+    val availableRelease: ReleaseInfo? = null,
+    val statusText: String? = null
+)
+
 class CloverViewModel(application: Application) : AndroidViewModel(application) {
     val repo: CloverRepository = (application as CloverApplication).repository
+    private val appUpdater = AppUpdater()
 
     val settings: StateFlow<CloverSettings> = repo.settings
     val milestones: StateFlow<List<Milestone>> =
@@ -51,6 +64,9 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
+    private val _updateState = MutableStateFlow(UpdateUiState())
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
     init {
         viewModelScope.launch {
             repo.ensureSeeded()
@@ -58,6 +74,7 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
             if (settings.value.isSupabaseConfigured) {
                 repo.syncNow()
             }
+            checkForUpdates(silent = true)
         }
         // Lightweight foreground polling every 30s when Supabase sync is configured
         viewModelScope.launch {
@@ -215,6 +232,67 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
     fun switchLocalPerspective() {
         repo.prefs.update { it.copy(activeRole = it.activeRole.other()) }
         showStatus("Switched perspective to ${settings.value.activePartnerName}")
+    }
+
+    fun checkForUpdates(silent: Boolean = false) = viewModelScope.launch {
+        _updateState.value = _updateState.value.copy(isChecking = true, statusText = if (silent) _updateState.value.statusText else "Checking GitHub Releases...")
+        val result = appUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
+        result.onSuccess { release ->
+            if (release != null) {
+                _updateState.value = _updateState.value.copy(
+                    isChecking = false,
+                    availableRelease = release,
+                    statusText = "Update available: ${release.tagName}"
+                )
+                if (!silent) showStatus("Update ${release.tagName} is ready to install!")
+            } else {
+                _updateState.value = _updateState.value.copy(
+                    isChecking = false,
+                    availableRelease = null,
+                    statusText = if (silent) null else "You're on the latest version (v${BuildConfig.VERSION_NAME})"
+                )
+                if (!silent) showStatus("Clover is up to date (v${BuildConfig.VERSION_NAME})")
+            }
+        }.onFailure { err ->
+            _updateState.value = _updateState.value.copy(
+                isChecking = false,
+                statusText = if (silent) null else "Couldn't check for updates: ${err.message ?: "network error"}"
+            )
+            if (!silent) showStatus("Couldn't check for updates right now")
+        }
+    }
+
+    fun downloadAndInstallUpdate() = viewModelScope.launch {
+        val release = _updateState.value.availableRelease ?: return@launch
+        val appContext = getApplication<Application>()
+        if (!AppUpdater.canInstallPackages(appContext)) {
+            showStatus("Allow Clover to install updates, then tap Install Update again")
+            appContext.startActivity(AppUpdater.buildUnknownSourcesSettingsIntent(appContext))
+            return@launch
+        }
+
+        _updateState.value = _updateState.value.copy(
+            isDownloading = true,
+            downloadProgress = 0,
+            statusText = "Downloading ${release.tagName}..."
+        )
+        val result = appUpdater.downloadApk(appContext, release.downloadUrl) { pct ->
+            _updateState.value = _updateState.value.copy(downloadProgress = pct)
+        }
+        result.onSuccess { apkFile ->
+            _updateState.value = _updateState.value.copy(
+                isDownloading = false,
+                downloadProgress = 100,
+                statusText = "Opening Android installer..."
+            )
+            appContext.startActivity(AppUpdater.buildInstallIntent(appContext, apkFile))
+        }.onFailure { err ->
+            _updateState.value = _updateState.value.copy(
+                isDownloading = false,
+                statusText = "Download failed: ${err.message ?: "network error"}"
+            )
+            showStatus("Update download failed")
+        }
     }
 
     fun updateSettings(

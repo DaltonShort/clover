@@ -15,6 +15,22 @@ A cozy, earthy botanical Android app built for two partners.
 2. Tap the APK on your Android phone (allow "Install unknown apps" for your browser/Files app if prompted).
 3. Open **Clover** — everything works offline immediately! Use **Settings → Quick Switch Perspective** to try two-partner Date Match swipes on a single phone.
 
+## In-App Updates (Settings → App Updates)
+Clover checks the latest GitHub Release on `DaltonShort/clover` and downloads/installs updates directly inside the app.
+
+To ensure every CI build upgrades **in place** without uninstalling first, add a persistent Android release keystore to your GitHub Repository Secrets (**Settings → Secrets and variables → Actions**):
+1. Generate a keystore once locally:
+   ```bash
+   keytool -genkeypair -v -keystore clover-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias clover
+   base64 -w 0 clover-release.jks
+   ```
+2. Add four repository secrets:
+   - `CLOVER_KEYSTORE_BASE64` (the base64 output)
+   - `CLOVER_KEYSTORE_PASSWORD`
+   - `CLOVER_KEY_ALIAS` (`clover`)
+   - `CLOVER_KEY_PASSWORD`
+3. Merge any PR to `main` — GitHub Actions signs the release APK with that persistent key and publishes a GitHub Release that **Settings → Check for Updates** installs in one tap.
+
 ## Optional: Two-Phone Sync (Supabase Free Tier, ~2 minutes)
 1. Create a free project at [supabase.com](https://supabase.com) (no credit card required).
 2. Open **SQL Editor**, paste [`supabase/schema.sql`](supabase/schema.sql), and click **Run**.
