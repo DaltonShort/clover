@@ -27,16 +27,26 @@ jobs:
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --console=plain
 
-      - name: Decode persistent release keystore (if configured)
+      - name: Decode persistent release keystore (main branch only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           CLOVER_KEYSTORE_BASE64: ${{ secrets.CLOVER_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$CLOVER_KEYSTORE_BASE64" ]; then
             echo "$CLOVER_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/clover-release.jks"
             echo "CLOVER_KEYSTORE_PATH=${{ runner.temp }}/clover-release.jks" >> "$GITHUB_ENV"
+            echo "HAS_RELEASE_KEYSTORE=true" >> "$GITHUB_ENV"
+          else
+            echo "HAS_RELEASE_KEYSTORE=false" >> "$GITHUB_ENV"
+            echo "::notice::CLOVER_KEYSTORE_BASE64 secret not set — skipping GitHub Release publish to avoid mismatched signing keys."
           fi
 
-      - name: Assemble release APK
+      - name: Assemble release APK (PR / unsigned check)
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        run: ./gradlew assembleRelease -PversionCode=$((100 + ${{ github.run_number }})) -PversionName=1.1.${{ github.run_number }} --console=plain
+
+      - name: Assemble release APK (main branch)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           CLOVER_KEYSTORE_PASSWORD: ${{ secrets.CLOVER_KEYSTORE_PASSWORD }}
           CLOVER_KEY_ALIAS: ${{ secrets.CLOVER_KEY_ALIAS }}
@@ -52,8 +62,8 @@ jobs:
           name: clover-android-apk
           path: clover-android.apk
 
-      - name: Publish GitHub Release on main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Publish GitHub Release on main (only when signed with persistent keystore)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.HAS_RELEASE_KEYSTORE == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.1.${{ github.run_number }}
