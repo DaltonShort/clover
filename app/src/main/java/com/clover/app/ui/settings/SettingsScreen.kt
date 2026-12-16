@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -34,19 +35,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.clover.app.data.local.CloverSettings
 import com.clover.app.domain.PartnerRole
 import com.clover.app.domain.SyncMerger
 import com.clover.app.domain.ThemeMode
+import com.clover.app.ui.LanSyncUiState
 import com.clover.app.ui.UpdateUiState
 
 @Composable
 fun SettingsScreen(
     settings: CloverSettings,
     isSyncing: Boolean,
+    lanSyncState: LanSyncUiState,
     updateState: UpdateUiState,
     onCheckForUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
@@ -56,11 +58,10 @@ fun SettingsScreen(
         partnerAName: String,
         partnerBName: String,
         themeMode: ThemeMode,
-        supabaseUrl: String,
-        supabaseAnonKey: String,
         googlePlacesApiKey: String
     ) -> Unit,
     onSyncNow: () -> Unit,
+    onManualWifiSync: (String) -> Unit,
     onSwitchPerspective: () -> Unit
 ) {
     var coupleCode by remember(settings.coupleCode) { mutableStateOf(settings.coupleCode) }
@@ -68,9 +69,8 @@ fun SettingsScreen(
     var partnerAName by remember(settings.partnerAName) { mutableStateOf(settings.partnerAName) }
     var partnerBName by remember(settings.partnerBName) { mutableStateOf(settings.partnerBName) }
     var themeMode by remember(settings.themeMode) { mutableStateOf(settings.themeMode) }
-    var supabaseUrl by remember(settings.supabaseUrl) { mutableStateOf(settings.supabaseUrl) }
-    var supabaseAnonKey by remember(settings.supabaseAnonKey) { mutableStateOf(settings.supabaseAnonKey) }
     var googlePlacesKey by remember(settings.googlePlacesApiKey) { mutableStateOf(settings.googlePlacesApiKey) }
+    var manualAddress by remember { mutableStateOf("") }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -137,28 +137,73 @@ fun SettingsScreen(
             }
         }
 
-        // Theme Mode
+        // Home Wi-Fi Peer-to-Peer Sync (Zero accounts or servers)
         item {
-            SectionCard(title = "Appearance") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ThemeMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = themeMode == mode,
-                            onClick = { themeMode = mode },
-                            label = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) }
-                        )
+            SectionCard(title = "Home Wi-Fi Sync (Private · No Accounts)") {
+                val peerCount = lanSyncState.discoveredPeers.size
+                Text(
+                    if (peerCount > 0) {
+                        "Partner phone found on Home Wi-Fi — syncing automatically while both apps are open."
+                    } else {
+                        "Everything stays on your phones. Open Clover on both phones on the same Wi-Fi with the same Couple Code to sync automatically."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                lanSyncState.localAddress?.let { addr ->
+                    Text(
+                        "This phone's Wi-Fi address: $addr",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                lanSyncState.lastSyncMessage?.let { msg ->
+                    Text(
+                        msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+                Button(
+                    onClick = onSyncNow,
+                    enabled = !isSyncing,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.Wifi, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isSyncing) "Syncing over Wi-Fi..." else "Sync Now over Wi-Fi")
+                }
+                OutlinedTextField(
+                    value = manualAddress,
+                    onValueChange = { manualAddress = it },
+                    label = { Text("Manual partner address (optional fallback)") },
+                    placeholder = { Text("192.168.1.42:54321") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (manualAddress.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = { onManualWifiSync(manualAddress) },
+                        enabled = !isSyncing,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Sync, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Sync with $manualAddress")
                     }
                 }
             }
         }
 
-        // Couple Space & Partner Identity
+        // Couple Invite Code & Names
         item {
-            SectionCard(title = "Couple Invite Code & Names") {
+            SectionCard(title = "Couple Code & Names") {
                 OutlinedTextField(
                     value = coupleCode,
                     onValueChange = { coupleCode = it.uppercase().take(12) },
-                    label = { Text("Couple Invite Code (enter same code on both phones)") },
+                    label = { Text("Couple Code (same code on both phones)") },
                     singleLine = true,
                     trailingIcon = {
                         IconButton(onClick = { coupleCode = SyncMerger.generateCoupleCode() }) {
@@ -171,29 +216,29 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = partnerAName,
                         onValueChange = { partnerAName = it },
-                        label = { Text("Partner A") },
+                        label = { Text("Name 1") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = partnerBName,
                         onValueChange = { partnerBName = it },
-                        label = { Text("Partner B") },
+                        label = { Text("Name 2") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                 }
-                Text("This phone is:", style = MaterialTheme.typography.labelMedium)
+                Text("This phone belongs to:", style = MaterialTheme.typography.labelMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = activeRole == PartnerRole.PARTNER_A,
                         onClick = { activeRole = PartnerRole.PARTNER_A },
-                        label = { Text(partnerAName.ifBlank { "Partner A" }) }
+                        label = { Text(partnerAName.ifBlank { "Name 1" }) }
                     )
                     FilterChip(
                         selected = activeRole == PartnerRole.PARTNER_B,
                         onClick = { activeRole = PartnerRole.PARTNER_B },
-                        label = { Text(partnerBName.ifBlank { "Partner B" }) }
+                        label = { Text(partnerBName.ifBlank { "Name 2" }) }
                     )
                 }
                 OutlinedButton(
@@ -208,38 +253,17 @@ fun SettingsScreen(
             }
         }
 
-        // Supabase Two-Phone Sync
+        // Theme Mode
         item {
-            SectionCard(title = "Two-Phone Sync (Supabase Free Tier)") {
-                Text(
-                    "Optional: paste your free Supabase Project URL & Anon Key so both phones stay synced. Works 100% locally without it.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = supabaseUrl,
-                    onValueChange = { supabaseUrl = it },
-                    label = { Text("Supabase Project URL") },
-                    placeholder = { Text("https://xxxx.supabase.co") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = supabaseAnonKey,
-                    onValueChange = { supabaseAnonKey = it },
-                    label = { Text("Supabase Anon Key") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedButton(
-                    onClick = onSyncNow,
-                    enabled = !isSyncing,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(Icons.Rounded.Sync, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (isSyncing) "Syncing..." else "Sync Now")
+            SectionCard(title = "Appearance") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = themeMode == mode,
+                            onClick = { themeMode = mode },
+                            label = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) }
+                        )
+                    }
                 }
             }
         }
@@ -267,7 +291,7 @@ fun SettingsScreen(
                 onClick = {
                     onSaveSettings(
                         coupleCode, activeRole, partnerAName, partnerBName,
-                        themeMode, supabaseUrl, supabaseAnonKey, googlePlacesKey
+                        themeMode, googlePlacesKey
                     )
                 },
                 modifier = Modifier.fillMaxWidth(),
