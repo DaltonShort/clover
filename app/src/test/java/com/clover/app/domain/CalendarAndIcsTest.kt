@@ -125,4 +125,102 @@ class CalendarAndIcsTest {
         )
         assertTrue(imported.any { it.eventDate == "2027-06-15" })
     }
+
+    @Test
+    fun `ics import supports BYDAY, EXDATE, RECURRENCE-ID, 31st monthly, and huge INTERVAL safely`() {
+        val ics = """
+            BEGIN:VCALENDAR
+            VERSION:2.0
+            BEGIN:VEVENT
+            UID:mw@test
+            DTSTART;VALUE=DATE:20261214
+            RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=4
+            EXDATE;VALUE=DATE:20261216
+            SUMMARY:Gym Together
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:mw@test
+            RECURRENCE-ID;VALUE=DATE:20261221
+            DTSTART;VALUE=DATE:20261222
+            SUMMARY:Gym Moved Tuesday
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:m31@test
+            DTSTART;VALUE=DATE:20270131
+            RRULE:FREQ=MONTHLY;COUNT=3
+            SUMMARY:Month End Review
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:huge@test
+            DTSTART;VALUE=DATE:20261215
+            RRULE:FREQ=YEARLY;INTERVAL=999999999999
+            SUMMARY:Extreme Interval
+            END:VEVENT
+            END:VCALENDAR
+        """.trimIndent()
+
+        val imported = IcsParser.importEvents(
+            icsContent = ics,
+            coupleCode = "CLVR26",
+            referenceDate = LocalDate.of(2026, 12, 14)
+        )
+
+        val gymDates = imported.filter { it.title == "Gym Together" }.map { it.eventDate }
+        // Dec 14 (Mon), Dec 16 excluded by EXDATE, Dec 21 overridden by RECURRENCE-ID, Dec 23 (Wed)
+        assertEquals(listOf("2026-12-14", "2026-12-23"), gymDates)
+        assertTrue(imported.any { it.title == "Gym Moved Tuesday" && it.eventDate == "2026-12-22" })
+
+        val monthEndDates = imported.filter { it.title == "Month End Review" }.map { it.eventDate }
+        // Jan 31, skips Feb, Mar 31, skips Apr, May 31
+        assertEquals(listOf("2027-01-31", "2027-03-31", "2027-05-31"), monthEndDates)
+
+        assertTrue(imported.any { it.title == "Extreme Interval" })
+    }
+
+    @Test
+    fun `ics import handles WKST, midnight-crossing UTC EXDATE, and future recurring start`() {
+        val ics = """
+            BEGIN:VCALENDAR
+            VERSION:2.0
+            BEGIN:VEVENT
+            UID:wkst@test
+            DTSTART;VALUE=DATE:20261213
+            RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,MO;WKST=SU;COUNT=4
+            SUMMARY:Biweekly SunMon
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:utc-ex@test
+            DTSTART;TZID=America/New_York:20261215T220000
+            RRULE:FREQ=DAILY;COUNT=3
+            EXDATE:20261217T030000Z
+            SUMMARY:Late Night Call
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:far@test
+            DTSTART;VALUE=DATE:20290601
+            RRULE:FREQ=YEARLY
+            SUMMARY:Future Trip
+            END:VEVENT
+            END:VCALENDAR
+        """.trimIndent()
+
+        val est = java.time.ZoneId.of("America/New_York")
+        val imported = IcsParser.importEvents(
+            icsContent = ics,
+            coupleCode = "CLVR26",
+            targetZone = est,
+            referenceDate = LocalDate.of(2026, 12, 13)
+        )
+
+        val wkstDates = imported.filter { it.title == "Biweekly SunMon" }.map { it.eventDate }
+        // Sun Dec 13, Mon Dec 14, then 2 weeks later: Sun Dec 27, Mon Dec 28
+        assertEquals(listOf("2026-12-13", "2026-12-14", "2026-12-27", "2026-12-28"), wkstDates)
+
+        val callDates = imported.filter { it.title == "Late Night Call" }.map { it.eventDate }
+        // 20261217T030000Z is 2026-12-16 22:00 EST -> excludes Dec 16, keeps Dec 15 & Dec 17
+        assertEquals(listOf("2026-12-15", "2026-12-17"), callDates)
+
+        val futureDates = imported.filter { it.title == "Future Trip" }.map { it.eventDate }
+        assertEquals(listOf("2029-06-01"), futureDates)
+    }
 }

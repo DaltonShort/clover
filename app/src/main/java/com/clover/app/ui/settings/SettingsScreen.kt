@@ -13,15 +13,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,11 +41,15 @@ import com.clover.app.data.local.CloverSettings
 import com.clover.app.domain.PartnerRole
 import com.clover.app.domain.SyncMerger
 import com.clover.app.domain.ThemeMode
+import com.clover.app.ui.UpdateUiState
 
 @Composable
 fun SettingsScreen(
     settings: CloverSettings,
     isSyncing: Boolean,
+    updateState: UpdateUiState,
+    onCheckForUpdates: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onSaveSettings: (
         coupleCode: String,
         activeRole: PartnerRole,
@@ -72,6 +79,62 @@ fun SettingsScreen(
     ) {
         item {
             Text("Settings & Pairing", style = MaterialTheme.typography.headlineMedium)
+        }
+
+        // In-App Updates (GitHub Releases)
+        item {
+            SectionCard(title = "App Updates") {
+                Text(
+                    "Installed version: v${updateState.currentVersion}",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                updateState.statusText?.let { status ->
+                    Text(
+                        status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (updateState.isDownloading) {
+                    LinearProgressIndicator(
+                        progress = { updateState.downloadProgress / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                val release = updateState.availableRelease
+                if (release != null) {
+                    if (release.releaseNotes.isNotBlank()) {
+                        Text(
+                            release.releaseNotes.take(240),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = onInstallUpdate,
+                        enabled = !updateState.isDownloading,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (updateState.isDownloading) "Downloading ${updateState.downloadProgress}%..."
+                            else "Download & Install ${release.tagName}"
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = onCheckForUpdates,
+                    enabled = !updateState.isChecking && !updateState.isDownloading,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.SystemUpdate, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (updateState.isChecking) "Checking..." else "Check for Updates")
+                }
+            }
         }
 
         // Theme Mode

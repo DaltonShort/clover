@@ -45,7 +45,7 @@ object SyncMerger {
                 merged[item.id] = base.copy(
                     partnerAVote = voteA,
                     partnerBVote = voteB,
-                    completed = base.completed || other.completed,
+                    completed = base.completed,
                     updatedAt = maxOf(base.updatedAt, other.updatedAt)
                 )
             }

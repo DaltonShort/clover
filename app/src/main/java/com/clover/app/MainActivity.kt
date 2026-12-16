@@ -86,6 +86,7 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
     val matchedCelebration by viewModel.matchedCelebration.collectAsState()
     val isDiscovering by viewModel.isDiscovering.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
+    val updateState by viewModel.updateState.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
@@ -189,6 +190,9 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
                 SettingsScreen(
                     settings = settings,
                     isSyncing = isSyncing,
+                    updateState = updateState,
+                    onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
+                    onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
                     onSaveSettings = { code, role, nameA, nameB, theme, url, key, placesKey ->
                         viewModel.updateSettings(code, role, nameA, nameB, theme, url, key, placesKey)
                     },
