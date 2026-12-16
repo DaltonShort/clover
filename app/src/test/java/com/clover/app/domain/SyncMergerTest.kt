@@ -1,6 +1,7 @@
 package com.clover.app.domain
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -51,6 +52,19 @@ class SyncMergerTest {
         val merged = SyncMerger.mergeDateIdeas(local, remote)
         assertEquals(1, merged.size)
         assertTrue(merged[0].isMutualMatch())
+    }
+
+    @Test
+    fun `mergeDateIdeas honors newer completion undo instead of restoring completed=true`() {
+        val local = listOf(
+            DateIdea("d1", "C", "Sushi", DateCategory.RESTAURANT, partnerAVote = SwipeVote.YES, partnerBVote = SwipeVote.YES, completed = false, updatedAt = 900L)
+        )
+        val remote = listOf(
+            DateIdea("d1", "C", "Sushi", DateCategory.RESTAURANT, partnerAVote = SwipeVote.YES, partnerBVote = SwipeVote.YES, completed = true, updatedAt = 500L)
+        )
+
+        val merged = SyncMerger.mergeDateIdeas(local, remote)
+        assertFalse(merged[0].completed)
     }
 
     @Test
