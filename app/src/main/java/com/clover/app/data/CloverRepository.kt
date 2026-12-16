@@ -47,122 +47,47 @@ class CloverRepository(
     val dateIdeas: Flow<List<DateIdea>> = db.dateIdeaDao().observeActive().map { list -> list.map { it.toDomain() } }
     val notifications: Flow<List<ActivityNotification>> = db.activityNotificationDao().observeActive().map { list -> list.map { it.toDomain() } }
 
-    suspend fun ensureSeeded() {
-        val current = settings.value
-        if (current.seeded) return
-        val code = current.coupleCode
-        val today = LocalDate.now()
-        // Use epoch timestamp 1L for starter seed records so any real edit/delete on another phone always wins on sync.
-        val seedTimestamp = 1L
+    /**
+     * Removes any untouched legacy demo records (seed_* with updatedAt <= 1L) from earlier installs
+     * without affecting real user-created or edited records.
+     */
+    suspend fun purgeLegacyMockData() {
+        var changed = false
 
-        db.milestoneDao().upsertAll(
-            listOf(
-                Milestone("seed_m1", code, "Wedding Anniversary", today.plusDays(64).minusYears(1).toString(), "rings", true, seedTimestamp),
-                Milestone("seed_m2", code, "Dating Anniversary", today.plusDays(140).minusYears(3).toString(), "heart", true, seedTimestamp)
-            ).map { it.toEntity() }
-        )
+        val seedMilestones = db.milestoneDao().getAll().filter { it.id.startsWith("seed_") && it.updatedAt <= 1L && !it.deleted }
+        if (seedMilestones.isNotEmpty()) {
+            db.milestoneDao().upsertAll(seedMilestones.map { it.copy(deleted = true) })
+            changed = true
+        }
 
-        db.calendarEventDao().upsertAll(
-            listOf(
-                CalendarEvent(
-                    id = "seed_e1",
-                    coupleCode = code,
-                    title = "Friday Date Night",
-                    eventDate = today.plusDays(2).toString(),
-                    eventTime = "18:30",
-                    notes = "Try somewhere cozy",
-                    ownerTag = OwnerTag.BOTH,
-                    reminderMinutesBefore = 60,
-                    updatedAt = seedTimestamp
-                ),
-                CalendarEvent(
-                    id = "seed_e2",
-                    coupleCode = code,
-                    title = "Sunday Farmer's Market",
-                    eventDate = today.plusDays(4).toString(),
-                    eventTime = "10:00",
-                    notes = "Grab fresh flowers & sourdough",
-                    ownerTag = OwnerTag.BOTH,
-                    reminderMinutesBefore = 30,
-                    updatedAt = seedTimestamp
-                )
-            ).map { it.toEntity() }
-        )
+        val seedEvents = db.calendarEventDao().getAll().filter { it.id.startsWith("seed_") && it.updatedAt <= 1L && !it.deleted }
+        if (seedEvents.isNotEmpty()) {
+            seedEvents.forEach { ReminderScheduler.cancel(context, it.id) }
+            db.calendarEventDao().upsertAll(seedEvents.map { it.copy(deleted = true) })
+            changed = true
+        }
 
-        db.listItemDao().upsertAll(
-            listOf(
-                ListItem("seed_l1", code, "Groceries", "Fresh herbs & basil", false, PartnerRole.PARTNER_A, seedTimestamp),
-                ListItem("seed_l2", code, "Groceries", "Sourdough bread", false, PartnerRole.PARTNER_B, seedTimestamp),
-                ListItem("seed_l3", code, "Groceries", "Oat milk & coffee beans", false, PartnerRole.PARTNER_A, seedTimestamp),
-                ListItem("seed_l4", code, "Home To-Do", "Plan weekend getaway", false, PartnerRole.PARTNER_B, seedTimestamp),
-                ListItem("seed_l5", code, "Home To-Do", "Water the houseplants", false, PartnerRole.PARTNER_A, seedTimestamp)
-            ).map { it.toEntity() }
-        )
+        val seedLists = db.listItemDao().getAll().filter { it.id.startsWith("seed_") && it.updatedAt <= 1L && !it.deleted }
+        if (seedLists.isNotEmpty()) {
+            db.listItemDao().upsertAll(seedLists.map { it.copy(deleted = true) })
+            changed = true
+        }
 
-        db.dateIdeaDao().upsertAll(
-            listOf(
-                DateIdea(
-                    id = "seed_d1",
-                    coupleCode = code,
-                    title = "Sunset Botanical Garden Stroll",
-                    category = DateCategory.ACTIVITY,
-                    notes = "Bring iced lattes and wander together",
-                    rating = 4.8,
-                    reviewCount = 310,
-                    priceLevel = "$",
-                    partnerBVote = SwipeVote.YES, // Ready to trigger an instant match on right-swipe!
-                    updatedAt = seedTimestamp
-                ),
-                DateIdea(
-                    id = "seed_d2",
-                    coupleCode = code,
-                    title = "Wood-Fired Pizza & Gelato Walk",
-                    category = DateCategory.RESTAURANT,
-                    notes = "Share two pies and walk for dessert",
-                    rating = 4.7,
-                    reviewCount = 520,
-                    priceLevel = "$$",
-                    updatedAt = seedTimestamp
-                ),
-                DateIdea(
-                    id = "seed_d3",
-                    coupleCode = code,
-                    title = "Cozy Mountain Cabin Day Trip",
-                    category = DateCategory.OUT_OF_TOWN,
-                    notes = "Scenic drive, local coffee shop & overlook",
-                    rating = 4.9,
-                    reviewCount = 190,
-                    priceLevel = "$$",
-                    updatedAt = seedTimestamp
-                ),
-                DateIdea(
-                    id = "seed_d4",
-                    coupleCode = code,
-                    title = "Homemade Pasta & Vinyl Night",
-                    category = DateCategory.DATE_NIGHT,
-                    notes = "Cook from scratch with candles & playlist",
-                    rating = 5.0,
-                    priceLevel = "$",
-                    updatedAt = seedTimestamp
-                )
-            ).map { it.toEntity() }
-        )
+        val seedDates = db.dateIdeaDao().getAll().filter { it.id.startsWith("seed_") && it.updatedAt <= 1L && !it.deleted }
+        if (seedDates.isNotEmpty()) {
+            db.dateIdeaDao().upsertAll(seedDates.map { it.copy(deleted = true) })
+            changed = true
+        }
 
-        db.activityNotificationDao().upsert(
-            ActivityNotification(
-                id = "seed_n1",
-                coupleCode = code,
-                title = "Welcome to Clover",
-                message = "Try swiping on Date Match, sending a 'Thinking about you ❤️' nudge, or adding your real anniversaries!",
-                kind = NotificationKind.INFO,
-                createdAt = System.currentTimeMillis(),
-                read = false,
-                updatedAt = seedTimestamp
-            ).toEntity()
-        )
+        val seedNotifs = db.activityNotificationDao().getAll().filter { it.id.startsWith("seed_") && it.updatedAt <= 1L && !it.deleted }
+        if (seedNotifs.isNotEmpty()) {
+            db.activityNotificationDao().upsertAll(seedNotifs.map { it.copy(deleted = true) })
+            changed = true
+        }
 
-        prefs.update { it.copy(seeded = true) }
-        MilestoneWidgetProvider.requestRefresh(context)
+        if (changed) {
+            MilestoneWidgetProvider.requestRefresh(context)
+        }
     }
 
     // --- Milestones ---
