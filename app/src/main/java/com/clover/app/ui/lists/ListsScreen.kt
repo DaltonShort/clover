@@ -58,10 +58,10 @@ fun ListsScreen(
     onClearCompleted: (listName: String) -> Unit
 ) {
     var customLists by remember { mutableStateOf(listOf("Groceries", "Home To-Do")) }
-    val allLists = remember(items, customLists) {
-        (customLists + items.map { it.listName }).distinct()
-    }
     var selectedList by remember { mutableStateOf("Groceries") }
+    val allLists = remember(items, customLists, selectedList) {
+        (customLists + items.map { it.listName } + selectedList).distinct()
+    }
     var newItemText by remember { mutableStateOf("") }
     var showNewListDialog by remember { mutableStateOf(false) }
 
