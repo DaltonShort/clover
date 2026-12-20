@@ -155,6 +155,12 @@ class CloverRepository(
         pushIfConfigured { url, key -> supabase.upsertListItems(url, key, listOf(updated)) }
     }
 
+    suspend fun deleteListItem(item: ListItem) {
+        val deleted = item.copy(deleted = true, updatedAt = System.currentTimeMillis())
+        db.listItemDao().upsert(deleted.toEntity())
+        pushIfConfigured { url, key -> supabase.upsertListItems(url, key, listOf(deleted)) }
+    }
+
     suspend fun clearCompletedListItems(listName: String) {
         val now = System.currentTimeMillis()
         val toDelete = db.listItemDao().getAll()
@@ -286,6 +292,8 @@ class CloverRepository(
     }
 
     // --- Direct Home Wi-Fi Peer-to-Peer Sync ---
+    val localDeviceId: String = UUID.randomUUID().toString()
+
     suspend fun buildLocalSyncPayload(): LanSyncPayload {
         val s = settings.value
         val code = SyncMerger.normalizeCoupleCode(s.coupleCode)
@@ -293,6 +301,7 @@ class CloverRepository(
             coupleCode = code,
             senderRole = s.activeRole,
             senderName = s.activePartnerName,
+            senderDeviceId = localDeviceId,
             milestones = db.milestoneDao().getAll().map { it.toDomain().copy(coupleCode = code) }.filter { it.updatedAt > 1L },
             calendarEvents = db.calendarEventDao().getAll().map { it.toDomain().copy(coupleCode = code) }.filter { it.updatedAt > 1L },
             listItems = db.listItemDao().getAll().map { it.toDomain().copy(coupleCode = code) }.filter { it.updatedAt > 1L },
@@ -310,6 +319,9 @@ class CloverRepository(
             val remoteCode = SyncMerger.normalizeCoupleCode(incoming.coupleCode)
             if (localCode != remoteCode) {
                 throw SecurityException("Couple invite code mismatch")
+            }
+            if (incoming.senderDeviceId.isNotBlank() && incoming.senderDeviceId == localDeviceId) {
+                throw IllegalStateException("Cannot sync with this same phone")
             }
 
             val localM = db.milestoneDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
@@ -368,6 +380,7 @@ class CloverRepository(
                 coupleCode = localCode,
                 senderRole = s.activeRole,
                 senderName = s.activePartnerName,
+                senderDeviceId = localDeviceId,
                 milestones = mergedM.filter { it.updatedAt > 1L },
                 calendarEvents = mergedE.filter { it.updatedAt > 1L },
                 listItems = mergedL.filter { it.updatedAt > 1L },
@@ -377,14 +390,20 @@ class CloverRepository(
         }
     }
 
-    suspend fun syncWithLanPeer(host: String, port: Int): Result<String> {
+    data class LanSyncOutcome(
+        val partnerName: String,
+        val sameRoleWarning: Boolean
+    )
+
+    suspend fun syncWithLanPeer(host: String, port: Int): Result<LanSyncOutcome> {
         val localPayload = buildLocalSyncPayload()
         val peerResult = lanSyncClient.syncWithPeer(host, port, localPayload)
         val mergedFromPeer = peerResult.getOrElse { return Result.failure(it) }
+        val sameRole = mergedFromPeer.senderRole == settings.value.activeRole
         val localMerge = mergeIncomingSyncPayload(mergedFromPeer)
         return localMerge.map {
             val partnerLabel = mergedFromPeer.senderName.ifBlank { settings.value.otherPartnerName }
-            "Synced with $partnerLabel over Home Wi-Fi"
+            LanSyncOutcome(partnerName = partnerLabel, sameRoleWarning = sameRole)
         }
     }
 

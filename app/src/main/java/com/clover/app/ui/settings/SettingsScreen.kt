@@ -1,7 +1,12 @@
 package com.clover.app.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -9,10 +14,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -29,13 +38,17 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.clover.app.data.local.CloverSettings
 import com.clover.app.domain.PartnerRole
@@ -61,16 +74,20 @@ fun SettingsScreen(
         googlePlacesApiKey: String
     ) -> Unit,
     onSyncNow: () -> Unit,
+    onRefreshWifi: () -> Unit,
     onManualWifiSync: (String) -> Unit,
+    onClearSavedAddress: () -> Unit,
+    onShowMessage: (String) -> Unit,
     onSwitchPerspective: () -> Unit
 ) {
+    val context = LocalContext.current
     var coupleCode by remember(settings.coupleCode) { mutableStateOf(settings.coupleCode) }
     var activeRole by remember(settings.activeRole) { mutableStateOf(settings.activeRole) }
     var partnerAName by remember(settings.partnerAName) { mutableStateOf(settings.partnerAName) }
     var partnerBName by remember(settings.partnerBName) { mutableStateOf(settings.partnerBName) }
     var themeMode by remember(settings.themeMode) { mutableStateOf(settings.themeMode) }
     var googlePlacesKey by remember(settings.googlePlacesApiKey) { mutableStateOf(settings.googlePlacesApiKey) }
-    var manualAddress by remember { mutableStateOf("") }
+    var manualAddress by remember(settings.lastPartnerAddress) { mutableStateOf(settings.lastPartnerAddress) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -79,6 +96,203 @@ fun SettingsScreen(
     ) {
         item {
             Text("Settings & Pairing", style = MaterialTheme.typography.headlineMedium)
+        }
+
+        // Home Wi-Fi Peer-to-Peer Sync (Zero accounts or servers)
+        item {
+            SectionCard(title = "Home Wi-Fi Sync (Private · Zero Accounts)") {
+                val peerCount = lanSyncState.discoveredPeers.size
+                val isConnected = peerCount > 0 || lanSyncState.lastSyncedAtMillis != null
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (lanSyncState.sameRoleWarning) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else if (isConnected) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        lanSyncState.sameRoleWarning -> MaterialTheme.colorScheme.error
+                                        isConnected -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.outline
+                                    }
+                                )
+                        )
+                        Text(
+                            text = when {
+                                lanSyncState.sameRoleWarning ->
+                                    "Connected, but both phones picked the same name below!"
+                                lanSyncState.connectedPartnerName != null ->
+                                    "Connected to ${lanSyncState.connectedPartnerName} · auto-syncing live"
+                                peerCount > 0 ->
+                                    "Partner phone discovered on Home Wi-Fi"
+                                settings.lastPartnerAddress.isNotBlank() ->
+                                    "Using saved partner address (${settings.lastPartnerAddress})"
+                                else ->
+                                    "Waiting for partner phone on the same Home Wi-Fi"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (lanSyncState.sameRoleWarning) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                    }
+                }
+
+                lanSyncState.localAddress?.let { addr ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "This phone's Wi-Fi address",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                addr,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(onClick = {
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cb?.setPrimaryClip(ClipData.newPlainText("Clover Wi-Fi Address", addr))
+                            onShowMessage("Copied $addr")
+                        }) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Wi-Fi address")
+                        }
+                    }
+                }
+
+                lanSyncState.lastSyncMessage?.let { msg ->
+                    Text(
+                        msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onSyncNow,
+                        enabled = !isSyncing,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Wifi, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isSyncing) "Syncing..." else "Sync Now")
+                    }
+                    OutlinedButton(
+                        onClick = onRefreshWifi,
+                        enabled = !isSyncing,
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Refresh")
+                    }
+                }
+
+                OutlinedTextField(
+                    value = manualAddress,
+                    onValueChange = { manualAddress = it },
+                    label = { Text("Partner Wi-Fi address (optional fallback)") },
+                    placeholder = { Text("192.168.1.42:47832") },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (manualAddress.isNotBlank()) {
+                            IconButton(onClick = {
+                                manualAddress = ""
+                                if (settings.lastPartnerAddress.isNotBlank()) {
+                                    onClearSavedAddress()
+                                }
+                            }) {
+                                Icon(Icons.Rounded.Clear, contentDescription = "Clear address")
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (manualAddress.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = { onManualWifiSync(manualAddress) },
+                        enabled = !isSyncing,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Sync, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Connect & Sync with $manualAddress")
+                    }
+                }
+            }
+        }
+
+        // Couple Invite Code & Names
+        item {
+            SectionCard(title = "Couple Code & Names") {
+                OutlinedTextField(
+                    value = coupleCode,
+                    onValueChange = { coupleCode = it.uppercase().take(12) },
+                    label = { Text("Couple Code (same code on both phones)") },
+                    singleLine = true,
+                    trailingIcon = {
+                        IconButton(onClick = { coupleCode = SyncMerger.generateCoupleCode() }) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Generate new code")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = partnerAName,
+                        onValueChange = { partnerAName = it },
+                        label = { Text("Name 1") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = partnerBName,
+                        onValueChange = { partnerBName = it },
+                        label = { Text("Name 2") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Text("This phone belongs to:", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = activeRole == PartnerRole.PARTNER_A,
+                        onClick = { activeRole = PartnerRole.PARTNER_A },
+                        label = { Text(partnerAName.ifBlank { "Name 1" }) }
+                    )
+                    FilterChip(
+                        selected = activeRole == PartnerRole.PARTNER_B,
+                        onClick = { activeRole = PartnerRole.PARTNER_B },
+                        label = { Text(partnerBName.ifBlank { "Name 2" }) }
+                    )
+                }
+            }
         }
 
         // In-App Updates (GitHub Releases)
@@ -137,122 +351,6 @@ fun SettingsScreen(
             }
         }
 
-        // Home Wi-Fi Peer-to-Peer Sync (Zero accounts or servers)
-        item {
-            SectionCard(title = "Home Wi-Fi Sync (Private · No Accounts)") {
-                val peerCount = lanSyncState.discoveredPeers.size
-                Text(
-                    if (peerCount > 0) {
-                        "Partner phone found on Home Wi-Fi — syncing automatically while both apps are open."
-                    } else {
-                        "Everything stays on your phones. Open Clover on both phones on the same Wi-Fi with the same Couple Code to sync automatically."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                lanSyncState.localAddress?.let { addr ->
-                    Text(
-                        "This phone's Wi-Fi address: $addr",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                lanSyncState.lastSyncMessage?.let { msg ->
-                    Text(
-                        msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                }
-                Button(
-                    onClick = onSyncNow,
-                    enabled = !isSyncing,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(Icons.Rounded.Wifi, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (isSyncing) "Syncing over Wi-Fi..." else "Sync Now over Wi-Fi")
-                }
-                OutlinedTextField(
-                    value = manualAddress,
-                    onValueChange = { manualAddress = it },
-                    label = { Text("Manual partner address (optional fallback)") },
-                    placeholder = { Text("192.168.1.42:54321") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (manualAddress.isNotBlank()) {
-                    OutlinedButton(
-                        onClick = { onManualWifiSync(manualAddress) },
-                        enabled = !isSyncing,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(Icons.Rounded.Sync, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Sync with $manualAddress")
-                    }
-                }
-            }
-        }
-
-        // Couple Invite Code & Names
-        item {
-            SectionCard(title = "Couple Code & Names") {
-                OutlinedTextField(
-                    value = coupleCode,
-                    onValueChange = { coupleCode = it.uppercase().take(12) },
-                    label = { Text("Couple Code (same code on both phones)") },
-                    singleLine = true,
-                    trailingIcon = {
-                        IconButton(onClick = { coupleCode = SyncMerger.generateCoupleCode() }) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Generate new code")
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = partnerAName,
-                        onValueChange = { partnerAName = it },
-                        label = { Text("Name 1") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = partnerBName,
-                        onValueChange = { partnerBName = it },
-                        label = { Text("Name 2") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Text("This phone belongs to:", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = activeRole == PartnerRole.PARTNER_A,
-                        onClick = { activeRole = PartnerRole.PARTNER_A },
-                        label = { Text(partnerAName.ifBlank { "Name 1" }) }
-                    )
-                    FilterChip(
-                        selected = activeRole == PartnerRole.PARTNER_B,
-                        onClick = { activeRole = PartnerRole.PARTNER_B },
-                        label = { Text(partnerBName.ifBlank { "Name 2" }) }
-                    )
-                }
-                OutlinedButton(
-                    onClick = onSwitchPerspective,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(Icons.Rounded.SwapHoriz, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Quick Switch Perspective (Single-Phone Test)")
-                }
-            }
-        }
-
         // Theme Mode
         item {
             SectionCard(title = "Appearance") {
@@ -298,6 +396,18 @@ fun SettingsScreen(
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Text("Save Settings")
+            }
+        }
+
+        item {
+            OutlinedButton(
+                onClick = onSwitchPerspective,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Rounded.SwapHoriz, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Switch Perspective (Single-Phone Preview)")
             }
         }
     }

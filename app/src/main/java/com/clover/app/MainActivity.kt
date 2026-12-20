@@ -9,10 +9,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -21,8 +31,13 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,6 +47,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -44,7 +60,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -69,6 +87,11 @@ class MainActivity : ComponentActivity() {
                 CloverAppRoot(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.onAppResumed()
     }
 }
 
@@ -121,10 +144,58 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = if (showSettings) "Settings" else "Clover",
-                        style = MaterialTheme.typography.headlineSmall
-                    )
+                    if (showSettings) {
+                        Text(
+                            text = "Settings",
+                            style = MaterialTheme.typography.headlineSmall
+                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Clover",
+                                style = MaterialTheme.typography.headlineSmall
+                            )
+                            val isConnected = lanSyncState.discoveredPeers.isNotEmpty() || lanSyncState.lastSyncedAtMillis != null
+                            val pillLabel = when {
+                                isSyncing -> "Syncing..."
+                                lanSyncState.sameRoleWarning -> "Check role"
+                                lanSyncState.connectedPartnerName != null -> "Synced · ${lanSyncState.connectedPartnerName}"
+                                isConnected -> "Wi-Fi ready"
+                                else -> "Home Wi-Fi"
+                            }
+                            val dotColor = when {
+                                lanSyncState.sameRoleWarning -> MaterialTheme.colorScheme.error
+                                isConnected -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.outline
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier.clickable { showSettings = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor)
+                                    )
+                                    Text(
+                                        text = pillLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
                 },
                 navigationIcon = {
                     if (showSettings) {
@@ -139,7 +210,15 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
                             Icon(Icons.Rounded.Sync, contentDescription = "Sync over Home Wi-Fi")
                         }
                         IconButton(onClick = { showSettings = true }) {
-                            Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                            BadgedBox(
+                                badge = {
+                                    if (updateState.availableRelease != null) {
+                                        Badge()
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                            }
                         }
                     }
                 },
@@ -197,11 +276,56 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
                         viewModel.updateSettings(code, role, nameA, nameB, theme, placesKey)
                     },
                     onSyncNow = { viewModel.syncNow() },
+                    onRefreshWifi = { viewModel.refreshWifiDiscovery() },
                     onManualWifiSync = { viewModel.syncWithManualAddress(it) },
+                    onClearSavedAddress = { viewModel.clearSavedPartnerAddress() },
+                    onShowMessage = { viewModel.showStatus(it) },
                     onSwitchPerspective = { viewModel.switchLocalPerspective() }
                 )
             } else {
-                when (currentTab) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (lanSyncState.sameRoleWarning) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Warning,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "Both phones are set to the same partner. Pick your own name on each phone.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                                TextButton(onClick = { showSettings = true }) {
+                                    Text("Fix")
+                                }
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        when (currentTab) {
                     0 -> HomeScreen(
                         settings = settings,
                         milestones = milestones,
@@ -219,8 +343,8 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
                     1 -> CalendarScreen(
                         settings = settings,
                         events = events,
-                        onSaveEvent = { title, date, time, notes, owner, rem ->
-                            viewModel.saveEvent(title, date, time, notes, owner, rem)
+                        onSaveEvent = { title, date, time, notes, owner, rem, existingId ->
+                            viewModel.saveEvent(title, date, time, notes, owner, rem, existingId)
                         },
                         onDeleteEvent = { viewModel.deleteEvent(it) },
                         onImportIcs = { viewModel.importIcs(it) },
@@ -253,8 +377,11 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
                         items = listItems,
                         onAddItem = { listName, title -> viewModel.addListItem(listName, title) },
                         onToggleItem = { viewModel.toggleListItem(it) },
+                        onDeleteItem = { viewModel.deleteListItem(it) },
                         onClearCompleted = { viewModel.clearCompleted(it) }
                     )
+                        }
+                    }
                 }
             }
         }

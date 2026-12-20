@@ -21,6 +21,7 @@ import com.clover.app.domain.Milestone
 import com.clover.app.domain.OwnerTag
 import com.clover.app.domain.PartnerRole
 import com.clover.app.domain.ThemeMode
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -42,7 +43,10 @@ data class UpdateUiState(
 data class LanSyncUiState(
     val localAddress: String? = null,
     val discoveredPeers: List<DiscoveredPeer> = emptyList(),
-    val lastSyncMessage: String? = null
+    val connectedPartnerName: String? = null,
+    val lastSyncedAtMillis: Long? = null,
+    val lastSyncMessage: String? = null,
+    val sameRoleWarning: Boolean = false
 )
 
 class CloverViewModel(application: Application) : AndroidViewModel(application) {
@@ -50,11 +54,22 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
     private val appUpdater = AppUpdater()
     private val lanSyncDiscovery = LanSyncDiscovery(application)
     private val lanSyncServer = LanSyncServer { incoming ->
+        if (incoming.senderDeviceId.isNotBlank() && incoming.senderDeviceId == repo.localDeviceId) {
+            return@LanSyncServer Result.failure(IllegalStateException("Ignored self-sync request"))
+        }
+        val sameRole = incoming.senderRole == settings.value.activeRole
         repo.mergeIncomingSyncPayload(incoming).also { result ->
             result.onSuccess {
                 val label = incoming.senderName.ifBlank { settings.value.otherPartnerName }
                 _lanSyncState.value = _lanSyncState.value.copy(
-                    lastSyncMessage = "Synced with $label over Home Wi-Fi"
+                    connectedPartnerName = label,
+                    lastSyncedAtMillis = System.currentTimeMillis(),
+                    lastSyncMessage = if (sameRole) {
+                        "Connected to $label — both phones are set to the same partner!"
+                    } else {
+                        "Synced with $label over Home Wi-Fi"
+                    },
+                    sameRoleWarning = sameRole
                 )
             }
         }
@@ -91,6 +106,7 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
     val lanSyncState: StateFlow<LanSyncUiState> = _lanSyncState.asStateFlow()
 
     private var activeDiscoveryCode: String = ""
+    private var autoSyncJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -98,8 +114,11 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
             repo.rescheduleAllReminders()
             startLanSync(settings.value.coupleCode)
             checkForUpdates(silent = true)
+            if (settings.value.lastPartnerAddress.isNotBlank()) {
+                syncOverWifi(silent = true)
+            }
         }
-        // Track discovered partner phones on Home Wi-Fi and auto-sync when one appears
+        // Track discovered partner phones on Home Wi-Fi and auto-sync immediately when one appears
         viewModelScope.launch {
             lanSyncDiscovery.peers.collect { peers ->
                 val hadPeers = _lanSyncState.value.discoveredPeers.isNotEmpty()
@@ -109,11 +128,11 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
-        // Keep both phones in sync every 20s while both apps are open on Home Wi-Fi
+        // Keep both phones in sync every 15s while both apps are open on Home Wi-Fi
         viewModelScope.launch {
             while (true) {
-                delay(20_000)
-                if (_lanSyncState.value.discoveredPeers.isNotEmpty()) {
+                delay(15_000)
+                if (_lanSyncState.value.discoveredPeers.isNotEmpty() || settings.value.lastPartnerAddress.isNotBlank()) {
                     syncOverWifi(silent = true)
                 }
             }
@@ -129,6 +148,37 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
         if (port > 0) {
             activeDiscoveryCode = coupleCode
             lanSyncDiscovery.start(port, coupleCode)
+        }
+    }
+
+    fun onAppResumed() {
+        val currentIp = LanSyncDiscovery.getLocalIpv4Address()
+        val currentPort = lanSyncServer.port
+        val expectedAddr = if (currentIp != null && currentPort > 0) "$currentIp:$currentPort" else null
+        if (!lanSyncServer.isRunning || expectedAddr != _lanSyncState.value.localAddress) {
+            startLanSync(settings.value.coupleCode)
+        } else {
+            _lanSyncState.value = _lanSyncState.value.copy(localAddress = expectedAddr)
+        }
+        if (_lanSyncState.value.discoveredPeers.isNotEmpty() || settings.value.lastPartnerAddress.isNotBlank()) {
+            syncOverWifi(silent = true)
+        }
+    }
+
+    fun refreshWifiDiscovery() {
+        startLanSync(settings.value.coupleCode)
+        showStatus("Refreshed Home Wi-Fi discovery")
+        scheduleAutoSync(immediate = true)
+    }
+
+    private fun scheduleAutoSync(immediate: Boolean = false) {
+        if (_lanSyncState.value.discoveredPeers.isEmpty() && settings.value.lastPartnerAddress.isBlank()) {
+            return
+        }
+        autoSyncJob?.cancel()
+        autoSyncJob = viewModelScope.launch {
+            if (!immediate) delay(350)
+            syncOverWifi(silent = true)
         }
     }
 
@@ -153,6 +203,7 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
     fun sendNudge(customMessage: String? = null) = viewModelScope.launch {
         repo.sendNudge(customMessage)
         showStatus(if (customMessage.isNullOrBlank()) "Sent 'Thinking about you ❤️'" else "Sent note to ${settings.value.otherPartnerName} ❤️")
+        scheduleAutoSync(immediate = true)
     }
 
     fun markNotificationRead(notif: ActivityNotification) = viewModelScope.launch {
@@ -177,10 +228,12 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
                 )
             )
             showStatus("Saved milestone: $title")
+            scheduleAutoSync()
         }
 
     fun deleteMilestone(m: Milestone) = viewModelScope.launch {
         repo.deleteMilestone(m)
+        scheduleAutoSync()
     }
 
     fun saveEvent(
@@ -205,17 +258,20 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
             )
         )
         showStatus("Saved event: $title")
+        scheduleAutoSync()
     }
 
     fun deleteEvent(event: CalendarEvent) = viewModelScope.launch {
         repo.deleteEvent(event)
         showStatus("Deleted event")
+        scheduleAutoSync()
     }
 
     fun importIcs(content: String) = viewModelScope.launch {
         val result = runCatching { repo.importCalendarIcs(content) }
         result.onSuccess { count ->
             showStatus(if (count > 0) "Imported $count calendar event(s)" else "No events found in .ics file")
+            if (count > 0) scheduleAutoSync()
         }.onFailure {
             showStatus("Could not parse .ics file")
         }
@@ -226,14 +282,22 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
     fun addListItem(listName: String, title: String) = viewModelScope.launch {
         if (title.isBlank()) return@launch
         repo.addListItem(listName, title)
+        scheduleAutoSync()
     }
 
     fun toggleListItem(item: ListItem) = viewModelScope.launch {
         repo.toggleListItem(item)
+        scheduleAutoSync()
+    }
+
+    fun deleteListItem(item: ListItem) = viewModelScope.launch {
+        repo.deleteListItem(item)
+        scheduleAutoSync()
     }
 
     fun clearCompleted(listName: String) = viewModelScope.launch {
         repo.clearCompletedListItems(listName)
+        scheduleAutoSync()
     }
 
     fun swipeIdea(idea: DateIdea, liked: Boolean) = viewModelScope.launch {
@@ -241,6 +305,7 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
         if (matched) {
             _matchedCelebration.value = idea
         }
+        scheduleAutoSync()
     }
 
     fun addCustomDateIdea(title: String, category: DateCategory, city: String, notes: String) = viewModelScope.launch {
@@ -256,10 +321,12 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
             )
         )
         showStatus("Added '$title' to Date Match deck")
+        scheduleAutoSync()
     }
 
     fun toggleDateCompleted(idea: DateIdea) = viewModelScope.launch {
         repo.toggleDateCompleted(idea)
+        scheduleAutoSync()
     }
 
     fun discoverPlaces(cityQuery: String?, lat: Double?, lon: Double?, category: DateCategory) = viewModelScope.launch {
@@ -267,7 +334,10 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
         val count = runCatching { repo.discoverNearbyPlaces(cityQuery, lat, lon, category) }.getOrDefault(-1)
         _isDiscovering.value = false
         when {
-            count > 0 -> showStatus("Added $count new ${category.label.lowercase()} to your swipe deck!")
+            count > 0 -> {
+                showStatus("Added $count new ${category.label.lowercase()} to your swipe deck!")
+                scheduleAutoSync()
+            }
             count == 0 -> showStatus("No new places found — try a nearby city or another category")
             else -> showStatus("Couldn't reach places service — check internet connection")
         }
@@ -275,49 +345,103 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
 
     fun syncNow() = syncOverWifi(silent = false)
 
+    private fun parseHostPort(raw: String): Pair<String, Int>? {
+        val trimmed = raw.trim()
+        val colonIdx = trimmed.lastIndexOf(':')
+        if (colonIdx <= 0) return null
+        val host = trimmed.substring(0, colonIdx).trim()
+        val port = trimmed.substring(colonIdx + 1).trim().toIntOrNull() ?: return null
+        if (host.isBlank() || port !in 1..65535) return null
+        return host to port
+    }
+
     fun syncOverWifi(silent: Boolean = false) = viewModelScope.launch {
-        val peers = _lanSyncState.value.discoveredPeers
-        if (peers.isEmpty()) {
+        val localAddresses = LanSyncDiscovery.getAllLocalIpv4Addresses()
+        val discovered = _lanSyncState.value.discoveredPeers.firstOrNull { peer ->
+            peer.host !in localAddresses && peer.host != "127.0.0.1" && peer.host != "::1"
+        }
+        val fallback = parseHostPort(settings.value.lastPartnerAddress)?.takeUnless { (host, _) ->
+            host in localAddresses || host == "127.0.0.1" || host == "::1"
+        }
+        val target = when {
+            discovered != null -> discovered.host to discovered.port
+            fallback != null -> fallback
+            else -> null
+        }
+
+        if (target == null) {
             if (!silent) {
                 showStatus("No partner phone found on Wi-Fi yet — open Clover on both phones on the same Wi-Fi")
             }
             return@launch
         }
+
         _isSyncing.value = true
-        val peer = peers.first()
-        val result = repo.syncWithLanPeer(peer.host, peer.port)
+        val result = repo.syncWithLanPeer(target.first, target.second)
         _isSyncing.value = false
-        result.onSuccess { msg ->
-            _lanSyncState.value = _lanSyncState.value.copy(lastSyncMessage = msg)
-            if (!silent) showStatus(msg)
+        result.onSuccess { outcome ->
+            val msg = if (outcome.sameRoleWarning) {
+                "Synced, but both phones are set to the same partner! Pick your own name in Settings."
+            } else {
+                "Synced with ${outcome.partnerName} over Home Wi-Fi"
+            }
+            _lanSyncState.value = _lanSyncState.value.copy(
+                connectedPartnerName = outcome.partnerName,
+                lastSyncedAtMillis = System.currentTimeMillis(),
+                lastSyncMessage = msg,
+                sameRoleWarning = outcome.sameRoleWarning
+            )
+            if (!silent || outcome.sameRoleWarning) showStatus(msg)
         }.onFailure { err ->
             val msg = err.message ?: "Wi-Fi sync failed"
+            _lanSyncState.value = _lanSyncState.value.copy(
+                connectedPartnerName = null,
+                sameRoleWarning = false,
+                lastSyncMessage = msg
+            )
             if (!silent) showStatus(msg)
         }
     }
 
     fun syncWithManualAddress(rawAddress: String) = viewModelScope.launch {
-        val trimmed = rawAddress.trim()
-        val colonIdx = trimmed.lastIndexOf(':')
-        if (colonIdx <= 0) {
-            showStatus("Enter partner's address as IP:port (e.g. 192.168.1.42:54321)")
+        val parsed = parseHostPort(rawAddress)
+        if (parsed == null) {
+            showStatus("Enter partner's address as IP:port (e.g. 192.168.1.42:47832)")
             return@launch
         }
-        val host = trimmed.substring(0, colonIdx).trim()
-        val port = trimmed.substring(colonIdx + 1).trim().toIntOrNull()
-        if (host.isBlank() || port == null || port !in 1..65535) {
-            showStatus("Invalid IP:port address")
-            return@launch
-        }
+        val (host, port) = parsed
         _isSyncing.value = true
         val result = repo.syncWithLanPeer(host, port)
         _isSyncing.value = false
-        result.onSuccess { msg ->
-            _lanSyncState.value = _lanSyncState.value.copy(lastSyncMessage = msg)
+        result.onSuccess { outcome ->
+            val normalizedAddr = "$host:$port"
+            repo.prefs.update { it.copy(lastPartnerAddress = normalizedAddr) }
+            val msg = if (outcome.sameRoleWarning) {
+                "Synced, but both phones are set to the same partner! Pick your own name in Settings."
+            } else {
+                "Synced with ${outcome.partnerName} ($normalizedAddr)"
+            }
+            _lanSyncState.value = _lanSyncState.value.copy(
+                connectedPartnerName = outcome.partnerName,
+                lastSyncedAtMillis = System.currentTimeMillis(),
+                lastSyncMessage = msg,
+                sameRoleWarning = outcome.sameRoleWarning
+            )
             showStatus(msg)
         }.onFailure { err ->
-            showStatus(err.message ?: "Couldn't connect to $trimmed")
+            val msg = err.message ?: "Couldn't connect to $host:$port"
+            _lanSyncState.value = _lanSyncState.value.copy(
+                connectedPartnerName = null,
+                sameRoleWarning = false,
+                lastSyncMessage = msg
+            )
+            showStatus(msg)
         }
+    }
+
+    fun clearSavedPartnerAddress() {
+        repo.prefs.update { it.copy(lastPartnerAddress = "") }
+        showStatus("Cleared saved partner address")
     }
 
     fun switchLocalPerspective() {
@@ -404,10 +528,12 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
                 googlePlacesApiKey = googlePlacesApiKey
             )
         }
+        _lanSyncState.value = _lanSyncState.value.copy(sameRoleWarning = false)
         val normalized = settings.value.coupleCode
         if (normalized != activeDiscoveryCode) {
             startLanSync(normalized)
         }
         showStatus("Settings saved")
+        scheduleAutoSync(immediate = true)
     }
 }
