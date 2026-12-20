@@ -400,7 +400,9 @@ private fun AddEventDialog(
     val presetOptions = setOf(null, 15, 60, 1440)
     var title by remember(existingEvent?.id) { mutableStateOf(existingEvent?.title ?: "") }
     var dateText by remember(existingEvent?.id) { mutableStateOf(existingEvent?.eventDate ?: defaultDate.toString()) }
-    var timeText by remember(existingEvent?.id) { mutableStateOf(existingEvent?.eventTime ?: "18:30") }
+    var timeText by remember(existingEvent?.id) {
+        mutableStateOf(if (existingEvent == null) "18:30" else existingEvent.eventTime.orEmpty())
+    }
     var notes by remember(existingEvent?.id) { mutableStateOf(existingEvent?.notes ?: "") }
     var owner by remember(existingEvent?.id) { mutableStateOf(existingEvent?.ownerTag ?: OwnerTag.BOTH) }
     var reminderPreset by remember(existingEvent?.id) {
