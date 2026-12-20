@@ -23,19 +23,21 @@ data class GeoPoint(val lat: Double, val lon: Double, val displayName: String)
 
 class PlaceDiscoveryService(
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build(),
     private val googlePlacesBaseUrl: String = "https://places.googleapis.com",
     private val nominatimBaseUrl: String = "https://nominatim.openstreetmap.org",
-    private val overpassBaseUrl: String = "https://overpass-api.de/api/interpreter"
+    private val overpassBaseUrl: String = "https://overpass-api.de/api/interpreter",
+    private val photonBaseUrl: String = "https://photon.komoot.io"
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val userAgent = "CloverAndroidApp/1.3 (https://github.com/DaltonShort/clover)"
 
     /**
      * Discovers well-reviewed local or out-of-town places.
-     * Uses Google Places API (New) when [googleApiKey] is provided; otherwise falls back to free OpenStreetMap.
+     * Uses Google Places API (New) when [googleApiKey] is provided; otherwise falls back to free OpenStreetMap (Photon + Overpass).
      */
     suspend fun discoverPlaces(
         coupleCode: String,
@@ -64,22 +66,43 @@ class PlaceDiscoveryService(
             if (fromGoogle.isNotEmpty()) return fromGoogle
         }
 
-        // Zero-key OpenStreetMap fallback
+        // Zero-key OpenStreetMap fallback (Photon geocoder -> Nominatim fallback)
         val geo = (if (cleanCity.isNotBlank()) {
             geocodeCity(cleanCity)
         } else if (lat != null && lon != null) {
-            GeoPoint(lat, lon, "Near You")
+            val reversed = runCatching { reverseGeocodeCity(lat, lon) }.getOrNull()
+            GeoPoint(lat, lon, reversed ?: "Near You")
         } else {
             null
         }) ?: return emptyList()
 
-        return searchOsmNearby(
-            lat = geo.lat,
-            lon = geo.lon,
-            coupleCode = coupleCode,
-            cityLabel = cleanCity.ifBlank { geo.displayName },
-            category = category
-        )
+        val resolvedCity = cleanCity.ifBlank { geo.displayName }
+
+        // Prefer Photon POI search (fast, reliable, zero-key), then supplement/fallback with Overpass
+        val fromPhoton = runCatching {
+            searchPhotonNearby(
+                lat = geo.lat,
+                lon = geo.lon,
+                coupleCode = coupleCode,
+                cityLabel = resolvedCity,
+                category = category
+            )
+        }.getOrDefault(emptyList())
+        if (fromPhoton.size >= 5) return fromPhoton
+
+        val fromOverpass = runCatching {
+            searchOsmNearby(
+                lat = geo.lat,
+                lon = geo.lon,
+                coupleCode = coupleCode,
+                cityLabel = resolvedCity,
+                category = category
+            )
+        }.getOrDefault(emptyList())
+
+        return (fromPhoton + fromOverpass)
+            .distinctBy { it.title.lowercase() }
+            .take(15)
     }
 
     suspend fun searchGooglePlaces(
@@ -143,22 +166,159 @@ class PlaceDiscoveryService(
 
     suspend fun geocodeCity(cityQuery: String): GeoPoint? = withContext(Dispatchers.IO) {
         val encoded = URLEncoder.encode(cityQuery, "UTF-8")
+
+        // Try Photon first (fast, reliable, zero-key)
+        val fromPhoton = runCatching {
+            val req = Request.Builder()
+                .url("$photonBaseUrl/api/?q=$encoded&limit=1")
+                .header("User-Agent", userAgent)
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val root = json.parseToJsonElement(body).jsonObject
+                val first = root["features"]?.jsonArray?.firstOrNull()?.jsonObject ?: return@use null
+                val coords = first["geometry"]?.jsonObject?.get("coordinates")?.jsonArray ?: return@use null
+                val lon = coords.getOrNull(0)?.jsonPrimitive?.doubleOrNull ?: return@use null
+                val lat = coords.getOrNull(1)?.jsonPrimitive?.doubleOrNull ?: return@use null
+                val props = first["properties"]?.jsonObject
+                val name = props?.get("city")?.jsonPrimitive?.content
+                    ?: props?.get("name")?.jsonPrimitive?.content
+                    ?: cityQuery
+                GeoPoint(lat, lon, name)
+            }
+        }.getOrNull()
+        if (fromPhoton != null) return@withContext fromPhoton
+
+        // Fallback to Nominatim
+        runCatching {
+            val req = Request.Builder()
+                .url("$nominatimBaseUrl/search?q=$encoded&format=json&limit=1")
+                .header("User-Agent", userAgent)
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val arr = json.parseToJsonElement(body).jsonArray
+                val first = arr.firstOrNull()?.jsonObject ?: return@use null
+                val lat = first["lat"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@use null
+                val lon = first["lon"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@use null
+                val name = first["display_name"]?.jsonPrimitive?.content?.substringBefore(",") ?: cityQuery
+                GeoPoint(lat, lon, name)
+            }
+        }.getOrNull()
+    }
+
+    suspend fun reverseGeocodeCity(lat: Double, lon: Double): String? = withContext(Dispatchers.IO) {
         val req = Request.Builder()
-            .url("$nominatimBaseUrl/search?q=$encoded&format=json&limit=1")
-            .header("User-Agent", "CloverAndroidApp/1.0")
+            .url("$photonBaseUrl/reverse?lat=$lat&lon=$lon")
+            .header("User-Agent", userAgent)
             .get()
             .build()
-
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@withContext null
             val body = resp.body?.string().orEmpty()
-            val arr = json.parseToJsonElement(body).jsonArray
-            val first = arr.firstOrNull()?.jsonObject ?: return@withContext null
-            val lat = first["lat"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@withContext null
-            val lon = first["lon"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@withContext null
-            val name = first["display_name"]?.jsonPrimitive?.content?.substringBefore(",") ?: cityQuery
-            GeoPoint(lat, lon, name)
+            val root = json.parseToJsonElement(body).jsonObject
+            val props = root["features"]?.jsonArray?.firstOrNull()?.jsonObject?.get("properties")?.jsonObject
+            props?.get("city")?.jsonPrimitive?.content
+                ?: props?.get("town")?.jsonPrimitive?.content
+                ?: props?.get("county")?.jsonPrimitive?.content
+                ?: props?.get("name")?.jsonPrimitive?.content
         }
+    }
+
+    suspend fun searchPhotonNearby(
+        lat: Double,
+        lon: Double,
+        coupleCode: String,
+        cityLabel: String,
+        category: DateCategory
+    ): List<DateIdea> = withContext(Dispatchers.IO) {
+        val delta = if (category == DateCategory.OUT_OF_TOWN) 0.25 else 0.15
+        val bbox = "${lon - delta},${lat - delta},${lon + delta},${lat + delta}"
+        val osmTags = when (category) {
+            DateCategory.RESTAURANT -> listOf("amenity:restaurant", "amenity:cafe", "amenity:bakery")
+            DateCategory.ACTIVITY -> listOf("tourism:museum", "tourism:attraction", "leisure:park", "leisure:garden")
+            DateCategory.OUT_OF_TOWN -> listOf("tourism:attraction", "tourism:museum", "tourism:viewpoint", "amenity:restaurant")
+            DateCategory.DATE_NIGHT -> listOf("amenity:restaurant", "amenity:bar", "amenity:cinema", "amenity:cafe", "amenity:theatre")
+        }
+        val tagParams = osmTags.joinToString("&") { "osm_tag=${URLEncoder.encode(it, "UTF-8")}" }
+
+        val cleanCityToken = cityLabel.substringBefore(",").trim()
+        val fallbackKeywords = when (category) {
+            DateCategory.RESTAURANT -> listOf("bistro", "coffee", "kitchen")
+            DateCategory.ACTIVITY -> listOf("park", "museum", "garden")
+            DateCategory.OUT_OF_TOWN -> listOf("museum", "view", "park")
+            DateCategory.DATE_NIGHT -> listOf("cafe", "theater", "grill")
+        }
+        val queries = buildList {
+            if (cleanCityToken.isNotBlank() && !cleanCityToken.equals("Near You", ignoreCase = true)) {
+                add(cleanCityToken)
+            }
+            addAll(fallbackKeywords)
+        }
+
+        val seenTitles = mutableSetOf<String>()
+        val collected = mutableListOf<DateIdea>()
+
+        for (q in queries) {
+            if (collected.size >= 15) break
+            val encodedQ = URLEncoder.encode(q, "UTF-8")
+            val url = "$photonBaseUrl/api/?q=$encodedQ&lat=$lat&lon=$lon&bbox=$bbox&limit=15&$tagParams"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .get()
+                .build()
+
+            runCatching {
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val body = resp.body?.string().orEmpty()
+                    val root = json.parseToJsonElement(body).jsonObject
+                    val features = root["features"]?.jsonArray ?: return@use
+
+                    for (el in features) {
+                        val obj = el.jsonObject
+                        val props = obj["properties"]?.jsonObject ?: continue
+                        val name = props["name"]?.jsonPrimitive?.content?.trim() ?: continue
+                        if (name.length < 3) continue
+                        if (!seenTitles.add(name.lowercase())) continue
+
+                        val house = props["housenumber"]?.jsonPrimitive?.content.orEmpty()
+                        val street = props["street"]?.jsonPrimitive?.content.orEmpty()
+                        val city = props["city"]?.jsonPrimitive?.content ?: cityLabel
+                        val state = props["state"]?.jsonPrimitive?.content.orEmpty()
+                        val address = listOf(
+                            listOf(house, street).filter { it.isNotBlank() }.joinToString(" "),
+                            city,
+                            state
+                        ).filter { it.isNotBlank() }.joinToString(", ")
+
+                        val kind = props["osm_value"]?.jsonPrimitive?.content
+                            ?.replace("_", " ")
+                            ?.replaceFirstChar { it.uppercase() }
+                            ?: "Place"
+                        val osmId = props["osm_id"]?.jsonPrimitive?.content ?: UUID.randomUUID().toString()
+
+                        collected += DateIdea(
+                            id = "osm_$osmId",
+                            coupleCode = coupleCode,
+                            title = name,
+                            category = category,
+                            address = address,
+                            city = city,
+                            mapsUrl = buildMapsSearchUrl("$name $address"),
+                            notes = listOfNotNull(kind, city.takeIf { it.isNotBlank() }).joinToString(" • ")
+                        )
+                        if (collected.size >= 15) break
+                    }
+                }
+            }
+        }
+        collected
     }
 
     suspend fun searchOsmNearby(
@@ -189,7 +349,7 @@ class PlaceDiscoveryService(
         val overpassQuery = "[out:json][timeout:15];($filters);out body 25;"
         val req = Request.Builder()
             .url(overpassBaseUrl)
-            .header("User-Agent", "CloverAndroidApp/1.0")
+            .header("User-Agent", userAgent)
             .post("data=${URLEncoder.encode(overpassQuery, "UTF-8")}".toRequestBody("application/x-www-form-urlencoded".toMediaType()))
             .build()
 
