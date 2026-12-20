@@ -23,15 +23,31 @@ android {
         }
     }
 
-    val keystorePath = System.getenv("CLOVER_KEYSTORE_PATH")
-    val keystorePassword = System.getenv("CLOVER_KEYSTORE_PASSWORD")
-    val keyAliasName = System.getenv("CLOVER_KEY_ALIAS")
-    val keyPasswordValue = System.getenv("CLOVER_KEY_PASSWORD")
+    val keystorePath = (project.findProperty("cloverKeystorePath") as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv("CLOVER_KEYSTORE_PATH")
+    val keystorePassword = (project.findProperty("cloverKeystorePassword") as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv("CLOVER_KEYSTORE_PASSWORD")
+    val keyAliasName = (project.findProperty("cloverKeyAlias") as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv("CLOVER_KEY_ALIAS")
+    val keyPasswordValue = (project.findProperty("cloverKeyPassword") as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv("CLOVER_KEY_PASSWORD")
+    val requireReleaseSigning = (project.findProperty("requireReleaseSigning") as String?)?.equals("true", ignoreCase = true) == true
     val hasReleaseKeystore = !keystorePath.isNullOrBlank() &&
         !keystorePassword.isNullOrBlank() &&
         !keyAliasName.isNullOrBlank() &&
         !keyPasswordValue.isNullOrBlank() &&
         file(keystorePath).exists()
+
+    if (requireReleaseSigning && !hasReleaseKeystore) {
+        val missing = buildList {
+            if (keystorePath.isNullOrBlank()) add("CLOVER_KEYSTORE_PATH")
+            else if (!file(keystorePath).exists()) add("keystore file at $keystorePath")
+            if (keystorePassword.isNullOrBlank()) add("CLOVER_KEYSTORE_PASSWORD")
+            if (keyAliasName.isNullOrBlank()) add("CLOVER_KEY_ALIAS")
+            if (keyPasswordValue.isNullOrBlank()) add("CLOVER_KEY_PASSWORD")
+        }
+        error("Release signing was required but missing: ${missing.joinToString(", ")}")
+    }
 
     signingConfigs {
         if (hasReleaseKeystore) {
