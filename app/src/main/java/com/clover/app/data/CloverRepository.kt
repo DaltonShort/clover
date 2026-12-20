@@ -1,6 +1,7 @@
 package com.clover.app.data
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.clover.app.data.local.CloverDatabase
 import com.clover.app.data.local.CloverSettings
 import com.clover.app.data.local.PreferencesStore
@@ -324,33 +325,51 @@ class CloverRepository(
                 throw IllegalStateException("Cannot sync with this same phone")
             }
 
-            val localM = db.milestoneDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
-            val mergedM = SyncMerger.mergeByUpdatedAt(localM, incoming.milestones, { it.id }, { it.updatedAt })
-            db.milestoneDao().upsertAll(mergedM.map { it.toEntity() })
+            val newMatchNotifs = mutableListOf<ActivityNotification>()
+            val newIncomingNotifs = mutableListOf<ActivityNotification>()
+            val (mergedM, mergedE, mergedL, mergedD, mergedN) = db.withTransaction {
+                val localM = db.milestoneDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
+                val m = SyncMerger.mergeByUpdatedAt(localM, incoming.milestones, { it.id }, { it.updatedAt })
+                db.milestoneDao().upsertAll(m.map { it.toEntity() })
 
-            val localE = db.calendarEventDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
-            val mergedE = SyncMerger.mergeByUpdatedAt(localE, incoming.calendarEvents, { it.id }, { it.updatedAt })
-            db.calendarEventDao().upsertAll(mergedE.map { it.toEntity() })
+                val localE = db.calendarEventDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
+                val e = SyncMerger.mergeByUpdatedAt(localE, incoming.calendarEvents, { it.id }, { it.updatedAt })
+                db.calendarEventDao().upsertAll(e.map { it.toEntity() })
+
+                val localL = db.listItemDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
+                val l = SyncMerger.mergeByUpdatedAt(localL, incoming.listItems, { it.id }, { it.updatedAt })
+                db.listItemDao().upsertAll(l.map { it.toEntity() })
+
+                val localD = db.dateIdeaDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
+                val previouslyMatchedIds = localD.filter { it.isMutualMatch() }.map { it.id }.toSet()
+                val d = SyncMerger.mergeDateIdeas(localD, incoming.dateIdeas)
+                db.dateIdeaDao().upsertAll(d.map { it.toEntity() })
+                d.filter { it.isMutualMatch() && !it.deleted && it.id !in previouslyMatchedIds }.forEach { newlyMatched ->
+                    val matchNotif = ActivityNotification(
+                        id = "match-${newlyMatched.id}",
+                        coupleCode = localCode,
+                        kind = NotificationKind.MATCH,
+                        title = "It's a Date Match!",
+                        message = "You both swiped yes on ${newlyMatched.title}",
+                        senderRole = s.activeRole.other()
+                    )
+                    db.activityNotificationDao().upsert(matchNotif.toEntity())
+                    newMatchNotifs += matchNotif
+                }
+
+                val localN = db.activityNotificationDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
+                val localNIds = localN.map { it.id }.toSet()
+                incoming.notifications
+                    .filter { it.id !in localNIds && !it.deleted && it.senderRole != s.activeRole }
+                    .forEach { newIncomingNotifs += it }
+                val n = SyncMerger.mergeNotificationsLocalState(localN, incoming.notifications)
+                db.activityNotificationDao().upsertAll(n.map { it.toEntity() })
+
+                MergedTables(m, e, l, d, n)
+            }
+
             mergedE.forEach { ReminderScheduler.schedule(context, it) }
-
-            val localL = db.listItemDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
-            val mergedL = SyncMerger.mergeByUpdatedAt(localL, incoming.listItems, { it.id }, { it.updatedAt })
-            db.listItemDao().upsertAll(mergedL.map { it.toEntity() })
-
-            val localD = db.dateIdeaDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
-            val previouslyMatchedIds = localD.filter { it.isMutualMatch() }.map { it.id }.toSet()
-            val mergedD = SyncMerger.mergeDateIdeas(localD, incoming.dateIdeas)
-            db.dateIdeaDao().upsertAll(mergedD.map { it.toEntity() })
-            mergedD.filter { it.isMutualMatch() && !it.deleted && it.id !in previouslyMatchedIds }.forEach { newlyMatched ->
-                val matchNotif = ActivityNotification(
-                    id = "match-${newlyMatched.id}",
-                    coupleCode = localCode,
-                    kind = NotificationKind.MATCH,
-                    title = "It's a Date Match!",
-                    message = "You both swiped yes on ${newlyMatched.title}",
-                    senderRole = s.activeRole.other()
-                )
-                db.activityNotificationDao().upsert(matchNotif.toEntity())
+            newMatchNotifs.forEach { matchNotif ->
                 NotificationHelper.showNotification(
                     context = context,
                     channelId = NotificationHelper.CHANNEL_NUDGES,
@@ -359,10 +378,7 @@ class CloverRepository(
                     message = matchNotif.message
                 )
             }
-
-            val localN = db.activityNotificationDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
-            val localNIds = localN.map { it.id }.toSet()
-            incoming.notifications.filter { it.id !in localNIds && !it.deleted && it.senderRole != s.activeRole }.forEach { notif ->
+            newIncomingNotifs.forEach { notif ->
                 NotificationHelper.showNotification(
                     context = context,
                     channelId = NotificationHelper.CHANNEL_NUDGES,
@@ -371,8 +387,6 @@ class CloverRepository(
                     message = notif.message
                 )
             }
-            val mergedN = SyncMerger.mergeNotificationsLocalState(localN, incoming.notifications)
-            db.activityNotificationDao().upsertAll(mergedN.map { it.toEntity() })
 
             MilestoneWidgetProvider.requestRefresh(context)
 
@@ -389,6 +403,14 @@ class CloverRepository(
             )
         }
     }
+
+    private data class MergedTables(
+        val milestones: List<Milestone>,
+        val events: List<CalendarEvent>,
+        val listItems: List<ListItem>,
+        val dateIdeas: List<DateIdea>,
+        val notifications: List<ActivityNotification>
+    )
 
     data class LanSyncOutcome(
         val partnerName: String,
