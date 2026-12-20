@@ -327,14 +327,17 @@ class CloverRepository(
 
             val newMatchNotifs = mutableListOf<ActivityNotification>()
             val newIncomingNotifs = mutableListOf<ActivityNotification>()
+            val changedEvents = mutableListOf<CalendarEvent>()
             val (mergedM, mergedE, mergedL, mergedD, mergedN) = db.withTransaction {
                 val localM = db.milestoneDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
                 val m = SyncMerger.mergeByUpdatedAt(localM, incoming.milestones, { it.id }, { it.updatedAt })
                 db.milestoneDao().upsertAll(m.map { it.toEntity() })
 
                 val localE = db.calendarEventDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
+                val localEById = localE.associateBy { it.id }
                 val e = SyncMerger.mergeByUpdatedAt(localE, incoming.calendarEvents, { it.id }, { it.updatedAt })
                 db.calendarEventDao().upsertAll(e.map { it.toEntity() })
+                e.filterTo(changedEvents) { localEById[it.id] != it }
 
                 val localL = db.listItemDao().getAll().map { it.toDomain().copy(coupleCode = localCode) }
                 val l = SyncMerger.mergeByUpdatedAt(localL, incoming.listItems, { it.id }, { it.updatedAt })
@@ -368,7 +371,7 @@ class CloverRepository(
                 MergedTables(m, e, l, d, n)
             }
 
-            mergedE.forEach { ReminderScheduler.schedule(context, it) }
+            changedEvents.forEach { ReminderScheduler.schedule(context, it) }
             newMatchNotifs.forEach { matchNotif ->
                 NotificationHelper.showNotification(
                     context = context,
