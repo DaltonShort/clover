@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -28,6 +29,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -52,13 +54,14 @@ fun ListsScreen(
     items: List<ListItem>,
     onAddItem: (listName: String, title: String) -> Unit,
     onToggleItem: (ListItem) -> Unit,
+    onDeleteItem: (ListItem) -> Unit,
     onClearCompleted: (listName: String) -> Unit
 ) {
     var customLists by remember { mutableStateOf(listOf("Groceries", "Home To-Do")) }
-    val allLists = remember(items, customLists) {
-        (customLists + items.map { it.listName }).distinct()
-    }
     var selectedList by remember { mutableStateOf("Groceries") }
+    val allLists = remember(items, customLists, selectedList) {
+        (customLists + items.map { it.listName } + selectedList).distinct()
+    }
     var newItemText by remember { mutableStateOf("") }
     var showNewListDialog by remember { mutableStateOf(false) }
 
@@ -191,6 +194,13 @@ fun ListsScreen(
                                     text = "Added by ${settings.nameFor(item.addedBy)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { onDeleteItem(item) }) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete item",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }

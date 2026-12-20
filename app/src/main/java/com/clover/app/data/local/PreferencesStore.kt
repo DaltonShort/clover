@@ -17,6 +17,7 @@ data class CloverSettings(
     val supabaseUrl: String = "",
     val supabaseAnonKey: String = "",
     val googlePlacesApiKey: String = "",
+    val lastPartnerAddress: String = "",
     val seeded: Boolean = false
 ) {
     val isSupabaseConfigured: Boolean
@@ -54,6 +55,7 @@ class PreferencesStore(context: Context) {
             supabaseUrl = prefs.getString("supabase_url", "") ?: "",
             supabaseAnonKey = prefs.getString("supabase_anon_key", "") ?: "",
             googlePlacesApiKey = prefs.getString("google_places_key", "") ?: "",
+            lastPartnerAddress = prefs.getString("last_partner_address", "") ?: "",
             seeded = prefs.getBoolean("seeded", false)
         )
     }
@@ -69,6 +71,7 @@ class PreferencesStore(context: Context) {
             .putString("supabase_url", next.supabaseUrl.trim().trimEnd('/'))
             .putString("supabase_anon_key", next.supabaseAnonKey.trim())
             .putString("google_places_key", next.googlePlacesApiKey.trim())
+            .putString("last_partner_address", next.lastPartnerAddress.trim())
             .putBoolean("seeded", next.seeded)
             .apply()
         _settings.value = load()

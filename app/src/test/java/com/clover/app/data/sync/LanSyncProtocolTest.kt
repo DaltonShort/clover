@@ -14,9 +14,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.Socket
 
 class LanSyncProtocolTest {
 
@@ -82,6 +86,31 @@ class LanSyncProtocolTest {
             val wrongCode = client.syncWithPeer("127.0.0.1", port, phoneAPayload.copy(coupleCode = "OTHER9"))
             assertTrue(wrongCode.isFailure)
             assertTrue(wrongCode.exceptionOrNull() is SecurityException)
+
+            // Health endpoint works for connectivity checks
+            val healthResp = OkHttpClient().newCall(
+                Request.Builder().url("http://127.0.0.1:$port/health").get().build()
+            ).execute()
+            assertEquals(200, healthResp.code)
+            healthResp.close()
+
+            // Abruptly dropped client connection must NOT crash or kill the sync server
+            Socket("127.0.0.1", port).use { flaky ->
+                flaky.getOutputStream().write("POST /sync HTTP/1.1\r\nContent-Length: 999\r\n\r\n{".toByteArray())
+                flaky.getOutputStream().flush()
+            }
+            val afterDrop = client.syncWithPeer("127.0.0.1", port, phoneAPayload).getOrThrow()
+            assertEquals(2, afterDrop.milestones.size)
+
+            // Second server on same preferred port falls back cleanly to an ephemeral port
+            val secondServer = LanSyncServer { Result.success(it) }
+            try {
+                val secondPort = secondServer.start(scope, bindHost = "127.0.0.1", preferredPort = port)
+                assertTrue(secondPort > 0)
+                assertNotEquals(port, secondPort)
+            } finally {
+                secondServer.stop()
+            }
         } finally {
             server.stop()
             scope.cancel()

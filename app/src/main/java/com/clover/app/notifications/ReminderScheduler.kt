@@ -22,7 +22,10 @@ object ReminderScheduler {
             return
         }
 
-        val date = runCatching { LocalDate.parse(event.eventDate) }.getOrNull() ?: return
+        val date = runCatching { LocalDate.parse(event.eventDate) }.getOrNull() ?: run {
+            cancel(context, event.id)
+            return
+        }
         val time = event.eventTime?.let { runCatching { LocalTime.parse(it) }.getOrNull() } ?: LocalTime.of(9, 0)
         val triggerAt = LocalDateTime.of(date, time)
             .minusMinutes(minutesBefore.toLong())
@@ -30,7 +33,10 @@ object ReminderScheduler {
             .toInstant()
             .toEpochMilli()
 
-        if (triggerAt <= System.currentTimeMillis()) return
+        if (triggerAt <= System.currentTimeMillis()) {
+            cancel(context, event.id)
+            return
+        }
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val pendingIntent = buildPendingIntent(context, event)

@@ -9,6 +9,7 @@ import com.clover.app.domain.PartnerRole
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,6 +33,7 @@ data class LanSyncPayload(
     val coupleCode: String,
     val senderRole: PartnerRole,
     val senderName: String = "",
+    val senderDeviceId: String = "",
     val milestones: List<Milestone> = emptyList(),
     val calendarEvents: List<CalendarEvent> = emptyList(),
     val listItems: List<ListItem> = emptyList(),
@@ -52,23 +54,39 @@ class LanSyncServer(
     val isRunning: Boolean
         get() = serverSocket?.isClosed == false
 
-    fun start(scope: CoroutineScope, bindHost: String? = null): Int {
+    fun start(scope: CoroutineScope, bindHost: String? = null, preferredPort: Int = DEFAULT_PORT): Int {
         if (isRunning) return port
-        val socket = if (bindHost != null) {
-            ServerSocket(0, 16, InetAddress.getByName(bindHost))
-        } else {
-            ServerSocket(0, 16)
-        }
+        val bindAddr = bindHost?.let { InetAddress.getByName(it) }
+        val socket = openServerSocket(bindAddr, preferredPort)
         serverSocket = socket
-        acceptJob = scope.launch(Dispatchers.IO) {
+        val serverJob = SupervisorJob(scope.coroutineContext[Job])
+        acceptJob = serverJob
+        val serverScope = CoroutineScope(scope.coroutineContext + serverJob + Dispatchers.IO)
+        serverScope.launch {
             while (isActive && !socket.isClosed) {
                 val client = runCatching { socket.accept() }.getOrNull() ?: break
-                launch(Dispatchers.IO) {
-                    handleClient(client)
+                launch {
+                    runCatching { handleClient(client) }
                 }
             }
         }
         return socket.localPort
+    }
+
+    private fun openServerSocket(bindAddr: InetAddress?, preferredPort: Int): ServerSocket {
+        if (preferredPort > 0) {
+            val preferred = runCatching {
+                ServerSocket().apply {
+                    reuseAddress = true
+                    bind(java.net.InetSocketAddress(bindAddr, preferredPort), 16)
+                }
+            }.getOrNull()
+            if (preferred != null) return preferred
+        }
+        return ServerSocket().apply {
+            reuseAddress = true
+            bind(java.net.InetSocketAddress(bindAddr, 0), 16)
+        }
     }
 
     fun stop() {
@@ -92,9 +110,22 @@ class LanSyncServer(
             val method = parts.getOrNull(0)?.uppercase().orEmpty()
             val path = parts.getOrNull(1).orEmpty()
 
+            if (method == "GET" && path == "/health") {
+                writeResponse(output, 200, "OK", """{"status":"ok"}""")
+                return
+            }
+
             if (method != "POST" || path != "/sync") {
                 writeResponse(output, 404, "Not Found", """{"error":"Not Found"}""")
                 return
+            }
+
+            val expectsContinue = lines.drop(1).any {
+                it.startsWith("Expect:", ignoreCase = true) && it.contains("100-continue", ignoreCase = true)
+            }
+            if (expectsContinue) {
+                output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                output.flush()
             }
 
             val contentLength = lines.drop(1)
@@ -180,6 +211,7 @@ class LanSyncServer(
     }
 
     companion object {
+        const val DEFAULT_PORT = 47832
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 5 * 1024 * 1024
     }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -32,7 +33,6 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -77,7 +77,7 @@ import java.time.format.DateTimeFormatter
 fun CalendarScreen(
     settings: CloverSettings,
     events: List<CalendarEvent>,
-    onSaveEvent: (title: String, date: String, time: String?, notes: String, owner: OwnerTag, reminderMin: Int?) -> Unit,
+    onSaveEvent: (title: String, date: String, time: String?, notes: String, owner: OwnerTag, reminderMin: Int?, existingId: String?) -> Unit,
     onDeleteEvent: (CalendarEvent) -> Unit,
     onImportIcs: (String) -> Unit,
     onExportIcs: suspend () -> String,
@@ -89,6 +89,7 @@ fun CalendarScreen(
     var currentMonth by remember { mutableStateOf(YearMonth.now()) }
     var selectedDate by remember { mutableStateOf(LocalDate.now()) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var editingEvent by remember { mutableStateOf<CalendarEvent?>(null) }
 
     val grid = remember(currentMonth) { CalendarEngine.buildMonthGrid(currentMonth) }
     val monthEvents = remember(events, currentMonth) { CalendarEngine.eventsByDateForMonth(events, currentMonth) }
@@ -314,7 +315,9 @@ fun CalendarScreen(
                     }
 
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { editingEvent = evt },
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
@@ -355,7 +358,7 @@ fun CalendarScreen(
                             IconButton(onClick = {
                                 openInGoogleCalendar(context, evt)
                             }) {
-                                Icon(Icons.Rounded.OpenInNew, contentDescription = "Send to Google Calendar")
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Send to Google Calendar")
                             }
                             IconButton(onClick = { onDeleteEvent(evt) }) {
                                 Icon(Icons.Rounded.Delete, contentDescription = "Delete event")
@@ -367,15 +370,21 @@ fun CalendarScreen(
         }
     }
 
-    if (showAddDialog) {
+    if (showAddDialog || editingEvent != null) {
+        val currentEdit = editingEvent
         AddEventDialog(
             defaultDate = selectedDate,
+            existingEvent = currentEdit,
             settings = settings,
             onSave = { title, date, time, notes, owner, reminder ->
-                onSaveEvent(title, date, time, notes, owner, reminder)
+                onSaveEvent(title, date, time, notes, owner, reminder, currentEdit?.id)
                 showAddDialog = false
+                editingEvent = null
             },
-            onDismiss = { showAddDialog = false }
+            onDismiss = {
+                showAddDialog = false
+                editingEvent = null
+            }
         )
     }
 }
@@ -383,21 +392,37 @@ fun CalendarScreen(
 @Composable
 private fun AddEventDialog(
     defaultDate: LocalDate,
+    existingEvent: CalendarEvent? = null,
     settings: CloverSettings,
     onSave: (String, String, String?, String, OwnerTag, Int?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var title by remember { mutableStateOf("") }
-    var dateText by remember { mutableStateOf(defaultDate.toString()) }
-    var timeText by remember { mutableStateOf("18:30") }
-    var notes by remember { mutableStateOf("") }
-    var owner by remember { mutableStateOf(OwnerTag.BOTH) }
-    var reminderPreset by remember { mutableStateOf<Int?>(60) }
-    var customMinutesText by remember { mutableStateOf("") }
+    val presetOptions = setOf(null, 15, 60, 1440)
+    var title by remember(existingEvent?.id) { mutableStateOf(existingEvent?.title ?: "") }
+    var dateText by remember(existingEvent?.id) { mutableStateOf(existingEvent?.eventDate ?: defaultDate.toString()) }
+    var timeText by remember(existingEvent?.id) {
+        mutableStateOf(if (existingEvent == null) "18:30" else existingEvent.eventTime.orEmpty())
+    }
+    var notes by remember(existingEvent?.id) { mutableStateOf(existingEvent?.notes ?: "") }
+    var owner by remember(existingEvent?.id) { mutableStateOf(existingEvent?.ownerTag ?: OwnerTag.BOTH) }
+    var reminderPreset by remember(existingEvent?.id) {
+        mutableStateOf(
+            if (existingEvent == null) 60
+            else if (existingEvent.reminderMinutesBefore in presetOptions) existingEvent.reminderMinutesBefore
+            else null
+        )
+    }
+    var customMinutesText by remember(existingEvent?.id) {
+        mutableStateOf(
+            if (existingEvent != null && existingEvent.reminderMinutesBefore !in presetOptions) {
+                existingEvent.reminderMinutesBefore?.toString().orEmpty()
+            } else ""
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Shared Event") },
+        title = { Text(if (existingEvent == null) "New Shared Event" else "Edit Shared Event") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
