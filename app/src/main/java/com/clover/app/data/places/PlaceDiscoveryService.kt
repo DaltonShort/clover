@@ -165,7 +165,9 @@ class PlaceDiscoveryService(
     }
 
     suspend fun geocodeCity(cityQuery: String): GeoPoint? = withContext(Dispatchers.IO) {
-        val encoded = URLEncoder.encode(cityQuery, "UTF-8")
+        val trimmed = cityQuery.trim()
+        val normalizedQuery = if (US_ZIP_REGEX.matches(trimmed)) "$trimmed USA" else trimmed
+        val encoded = URLEncoder.encode(normalizedQuery, "UTF-8")
 
         // Try Photon first (fast, reliable, zero-key)
         val fromPhoton = runCatching {
@@ -301,10 +303,12 @@ class PlaceDiscoveryService(
                             ?.replace("_", " ")
                             ?.replaceFirstChar { it.uppercase() }
                             ?: "Place"
+                        val osmType = props["osm_type"]?.jsonPrimitive?.content?.lowercase().orEmpty()
                         val osmId = props["osm_id"]?.jsonPrimitive?.content ?: UUID.randomUUID().toString()
+                        val cardId = if (osmType.isNotBlank()) "osm_${osmType}_$osmId" else "osm_$osmId"
 
                         collected += DateIdea(
-                            id = "osm_$osmId",
+                            id = cardId,
                             coupleCode = coupleCode,
                             title = name,
                             category = category,
@@ -421,4 +425,8 @@ class PlaceDiscoveryService(
 
     private fun jsonEscape(value: String): String =
         "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+    companion object {
+        private val US_ZIP_REGEX = Regex("^\\d{5}$")
+    }
 }
