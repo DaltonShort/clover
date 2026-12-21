@@ -154,8 +154,13 @@ class PlaceDiscoveryService(
                 val photoName = obj["photos"]?.jsonArray?.firstOrNull()?.jsonObject?.get("name")?.jsonPrimitive?.content
                 val placeLat = obj["location"]?.jsonObject?.get("latitude")?.jsonPrimitive?.doubleOrNull
                 val placeLon = obj["location"]?.jsonObject?.get("longitude")?.jsonPrimitive?.doubleOrNull
+                val resolvedPhotoUri = if (!photoName.isNullOrBlank()) {
+                    resolveGooglePhotoUri(photoName, apiKey)
+                } else {
+                    null
+                }
                 val imageUrl = when {
-                    !photoName.isNullOrBlank() -> "$googlePlacesBaseUrl/v1/$photoName/media?maxWidthPx=900&key=${URLEncoder.encode(apiKey, "UTF-8")}"
+                    !resolvedPhotoUri.isNullOrBlank() -> resolvedPhotoUri
                     placeLat != null && placeLon != null -> buildMapTilePreviewUrl(placeLat, placeLon)
                     else -> ""
                 }
@@ -453,6 +458,20 @@ class PlaceDiscoveryService(
         else -> ""
     }
 
+    private fun resolveGooglePhotoUri(photoName: String, apiKey: String): String? = runCatching {
+        val req = Request.Builder()
+            .url("$googlePlacesBaseUrl/v1/$photoName/media?maxWidthPx=900&skipHttpRedirect=true")
+            .header("X-Goog-Api-Key", apiKey)
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            val body = resp.body?.string().orEmpty()
+            val photoUri = json.parseToJsonElement(body).jsonObject["photoUri"]?.jsonPrimitive?.content
+            photoUri?.takeIf { isTrustedImageUrl(it) }
+        }
+    }.getOrNull()
+
     private fun buildMapsSearchUrl(query: String): String =
         "https://www.google.com/maps/search/?api=1&query=${URLEncoder.encode(query.trim(), "UTF-8")}"
 
@@ -461,6 +480,29 @@ class PlaceDiscoveryService(
 
     companion object {
         private val US_ZIP_REGEX = Regex("^\\d{5}$")
+        private val TRUSTED_IMAGE_HOSTS = setOf(
+            "a.basemaps.cartocdn.com",
+            "b.basemaps.cartocdn.com",
+            "c.basemaps.cartocdn.com",
+            "d.basemaps.cartocdn.com",
+            "lh3.googleusercontent.com",
+            "lh4.googleusercontent.com",
+            "lh5.googleusercontent.com"
+        )
+
+        /**
+         * Ensures card background URLs only load over HTTPS from known map-tile or Google Places
+         * CDN hosts (preventing untrusted peer-injected tracking URLs or API-key query leaks).
+         */
+        fun isTrustedImageUrl(url: String): Boolean {
+            if (url.isBlank()) return false
+            val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+            val host = uri.host?.lowercase() ?: return false
+            val hasApiKeyParam = uri.rawQuery?.contains("key=", ignoreCase = true) == true
+            return uri.scheme.equals("https", ignoreCase = true) &&
+                host in TRUSTED_IMAGE_HOSTS &&
+                !hasApiKeyParam
+        }
 
         /**
          * Builds a crisp retina (@2x) CartoDB Voyager street-map tile preview URL centered on [lat], [lon]
