@@ -757,7 +757,7 @@ private fun DateCardVisual(
                     // Metadata chips row (price level + venue tags)
                     val noteLines = idea.notes.split("\n").map { it.trim() }.filter { it.isNotBlank() }
                     val tagsLine = noteLines.lastOrNull().orEmpty()
-                    val summaryLine = if (noteLines.size > 1) noteLines.first() else ""
+                    val summaryLine = if (noteLines.size > 1) noteLines.dropLast(1).joinToString("\n") else ""
 
                     if (idea.priceLevel.isNotBlank() || tagsLine.isNotBlank()) {
                         Row(
