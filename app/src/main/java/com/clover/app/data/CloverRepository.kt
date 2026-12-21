@@ -230,11 +230,29 @@ class CloverRepository(
             googleApiKey = s.googlePlacesApiKey
         )
         if (discovered.isEmpty()) return 0
-        val existingIds = db.dateIdeaDao().getAll().map { it.id }.toSet()
-        val fresh = discovered.filter { it.id !in existingIds }
-        if (fresh.isEmpty()) return 0
-        db.dateIdeaDao().upsertAll(fresh.map { it.toEntity() })
-        pushIfConfigured { url, key -> supabase.upsertDateIdeas(url, key, fresh) }
+        val existingById = db.dateIdeaDao().getAll().associateBy { it.id }
+        val fresh = mutableListOf<DateIdea>()
+        val refreshed = mutableListOf<DateIdea>()
+        for (item in discovered) {
+            val existing = existingById[item.id]?.toDomain()
+            if (existing == null) {
+                fresh += item
+            } else if (item.imageUrl.isNotBlank() && item.imageUrl != existing.imageUrl && !existing.deleted) {
+                refreshed += existing.copy(
+                    imageUrl = item.imageUrl,
+                    address = item.address.ifBlank { existing.address },
+                    rating = item.rating ?: existing.rating,
+                    reviewCount = item.reviewCount ?: existing.reviewCount,
+                    priceLevel = item.priceLevel.ifBlank { existing.priceLevel },
+                    notes = item.notes.ifBlank { existing.notes },
+                    updatedAt = System.currentTimeMillis()
+                )
+            }
+        }
+        val toUpsert = fresh + refreshed
+        if (toUpsert.isEmpty()) return 0
+        db.dateIdeaDao().upsertAll(toUpsert.map { it.toEntity() })
+        pushIfConfigured { url, key -> supabase.upsertDateIdeas(url, key, toUpsert) }
         return fresh.size
     }
 
