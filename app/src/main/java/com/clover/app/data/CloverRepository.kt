@@ -244,8 +244,7 @@ class CloverRepository(
                     rating = item.rating ?: existing.rating,
                     reviewCount = item.reviewCount ?: existing.reviewCount,
                     priceLevel = item.priceLevel.ifBlank { existing.priceLevel },
-                    notes = item.notes.ifBlank { existing.notes },
-                    updatedAt = System.currentTimeMillis()
+                    notes = item.notes.ifBlank { existing.notes }
                 )
             }
         }
