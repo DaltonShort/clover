@@ -91,6 +91,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.clover.app.data.local.CloverSettings
+import com.clover.app.data.places.PlaceDiscoveryService
 import com.clover.app.domain.DateCategory
 import com.clover.app.domain.DateIdea
 import com.clover.app.domain.DateMatchEngine
@@ -405,7 +406,7 @@ fun DateMatchScreen(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (idea.imageUrl.isNotBlank()) {
+                                    if (PlaceDiscoveryService.isTrustedImageUrl(idea.imageUrl)) {
                                         AsyncImage(
                                             model = ImageRequest.Builder(context)
                                                 .data(idea.imageUrl)
@@ -617,8 +618,8 @@ private fun DateCardVisual(
                 .fillMaxSize()
                 .background(Brush.verticalGradient(fallbackGradient))
         ) {
-            // Full-bleed venue photo or crisp street-map preview background
-            if (idea.imageUrl.isNotBlank()) {
+            // Full-bleed venue photo or crisp street-map preview background (allowlisted hosts only)
+            if (PlaceDiscoveryService.isTrustedImageUrl(idea.imageUrl)) {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(idea.imageUrl)
