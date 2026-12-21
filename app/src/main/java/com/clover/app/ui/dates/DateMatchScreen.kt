@@ -73,11 +73,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.IntOffset
@@ -266,6 +273,7 @@ fun DateMatchScreen(
                 }
             } else {
                 val topCard = deck.first()
+                val nextCard = deck.getOrNull(1)
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -273,16 +281,38 @@ fun DateMatchScreen(
                     verticalArrangement = Arrangement.SpaceBetween,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    key(topCard.id) {
-                        SwipeableDateCard(
-                            idea = topCard,
-                            partnerAlreadyLiked = topCard.voteFor(settings.activeRole.other()) == SwipeVote.YES,
-                            partnerName = settings.otherPartnerName,
-                            onSwiped = { liked -> onSwipe(topCard, liked) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                        )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    ) {
+                        if (nextCard != null) {
+                            DateCardVisual(
+                                idea = nextCard,
+                                partnerAlreadyLiked = nextCard.voteFor(settings.activeRole.other()) == SwipeVote.YES,
+                                partnerName = settings.otherPartnerName,
+                                onOpenMaps = {},
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .scale(0.95f)
+                                    .offset(y = 10.dp)
+                                    .alpha(0.65f)
+                            )
+                        }
+                        key(topCard.id) {
+                            SwipeableDateCard(
+                                idea = topCard,
+                                partnerAlreadyLiked = topCard.voteFor(settings.activeRole.other()) == SwipeVote.YES,
+                                partnerName = settings.otherPartnerName,
+                                onOpenMaps = { url ->
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    }
+                                },
+                                onSwiped = { liked -> onSwipe(topCard, liked) },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
 
                     Row(
@@ -372,13 +402,29 @@ fun DateMatchScreen(
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    if (idea.imageUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context)
+                                                .data(idea.imageUrl)
+                                                .crossfade(true)
+                                                .build(),
+                                            contentDescription = idea.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                        )
+                                    }
                                     Text(
                                         text = idea.title,
                                         style = MaterialTheme.typography.titleLarge,
                                         textDecoration = if (idea.completed) TextDecoration.LineThrough else TextDecoration.None,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
                                     IconButton(onClick = { onToggleCompleted(idea) }) {
@@ -496,6 +542,7 @@ private fun SwipeableDateCard(
     idea: DateIdea,
     partnerAlreadyLiked: Boolean,
     partnerName: String,
+    onOpenMaps: (String) -> Unit,
     onSwiped: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -529,160 +576,342 @@ private fun SwipeableDateCard(
                 )
             }
     ) {
-        Card(
-            modifier = Modifier.fillMaxSize(),
-            shape = RoundedCornerShape(28.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        DateCardVisual(
+            idea = idea,
+            partnerAlreadyLiked = partnerAlreadyLiked,
+            partnerName = partnerName,
+            onOpenMaps = onOpenMaps,
+            swipeOffset = offsetX.value,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
+private fun DateCardVisual(
+    idea: DateIdea,
+    partnerAlreadyLiked: Boolean,
+    partnerName: String,
+    onOpenMaps: (String) -> Unit,
+    swipeOffset: Float = 0f,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val fallbackGradient = when (idea.category) {
+        DateCategory.RESTAURANT -> listOf(Color(0xFF4A5D4E), Color(0xFF2B382E))
+        DateCategory.ACTIVITY -> listOf(Color(0xFF3E605B), Color(0xFF1F3331))
+        DateCategory.OUT_OF_TOWN -> listOf(Color(0xFF6B5B45), Color(0xFF2F281E))
+        DateCategory.DATE_NIGHT -> listOf(Color(0xFF6E473B), Color(0xFF2C1B16))
+    }
+    val isMapTile = idea.imageUrl.contains("basemaps.cartocdn.com")
+
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(28.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+        colors = CardDefaults.cardColors(containerColor = fallbackGradient.last()),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(fallbackGradient))
         ) {
+            // Full-bleed venue photo or crisp street-map preview background
+            if (idea.imageUrl.isNotBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(idea.imageUrl)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = idea.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Center map pin marker when showing a map tile preview
+            if (isMapTile) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondary,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(2.5.dp, Color.White),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 110.dp)
+                        .size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.LocationOn,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
+
+            // Top vignette + Tinder-style deep bottom scrim for razor-sharp typography
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                                MaterialTheme.colorScheme.surface
+                            colorStops = arrayOf(
+                                0.0f to Color(0x88101712),
+                                0.22f to Color.Transparent,
+                                0.42f to Color(0x33101712),
+                                0.68f to Color(0xCC101712),
+                                1.0f to Color(0xF50E1510)
                             )
                         )
                     )
-                    .padding(24.dp)
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.SpaceBetween
+                // Top frosted badges
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xB3121A14),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
                     ) {
+                        Text(
+                            text = idea.category.label.uppercase(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                    if (idea.rating != null) {
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer
+                            color = Color(0xD9C66B4E)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Star,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "${idea.rating}${idea.reviewCount?.let { " ($it)" } ?: ""}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    } else if (idea.city.isNotBlank()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xB3121A14),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
                         ) {
                             Text(
-                                text = idea.category.label.uppercase(),
+                                text = idea.city,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                color = Color.White,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
-                        if (idea.rating != null) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.secondaryContainer
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                    }
+                }
+
+                // Bottom info overlay
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (partnerAlreadyLiked) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xE6C66B4E)
+                        ) {
+                            Text(
+                                text = "$partnerName already swiped yes! ❤️",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = idea.title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    if (idea.address.isNotBlank() || idea.city.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.LocationOn,
+                                contentDescription = null,
+                                tint = Color(0xFFA8C6A8),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = idea.address.ifBlank { idea.city },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.9f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Metadata chips row (price level + venue tags)
+                    val noteLines = idea.notes.split("\n").map { it.trim() }.filter { it.isNotBlank() }
+                    val tagsLine = noteLines.lastOrNull().orEmpty()
+                    val summaryLine = if (noteLines.size > 1) noteLines.first() else ""
+
+                    if (idea.priceLevel.isNotBlank() || tagsLine.isNotBlank()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (idea.priceLevel.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color.White.copy(alpha = 0.16f)
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Star,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(4.dp))
                                     Text(
-                                        text = "${idea.rating}${idea.reviewCount?.let { " ($it)" } ?: ""}",
+                                        text = idea.priceLevel,
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            if (tagsLine.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color.White.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = tagsLine,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White.copy(alpha = 0.95f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                     )
                                 }
                             }
                         }
                     }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (partnerAlreadyLiked) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
-                            ) {
-                                Text(
-                                    text = "$partnerName already swiped yes! ❤️",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
+                    if (summaryLine.isNotBlank()) {
                         Text(
-                            text = idea.title,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                            text = summaryLine,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.85f),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        if (idea.address.isNotBlank() || idea.city.isNotBlank()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Rounded.LocationOn,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = idea.address.ifBlank { idea.city },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        if (idea.notes.isNotBlank()) {
-                            Text(
-                                text = idea.notes,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
                     }
 
+                    // One-tap Google Maps photos & reviews pill right on the card
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = if (idea.priceLevel.isNotBlank()) "Budget: ${idea.priceLevel}" else "Swipe right to match",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (idea.mapsUrl.isNotBlank()) {
+                            Surface(
+                                onClick = { onOpenMaps(idea.mapsUrl) },
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Map,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Photos & Reviews on Google",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.width(1.dp))
+                        }
+
                         Text(
                             text = "← Pass  |  Yes →",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
+                            color = Color.White.copy(alpha = 0.72f)
                         )
                     }
                 }
+            }
 
-                // Swipe stamp overlay
-                if (offsetX.value > 70f) {
-                    Surface(
-                        modifier = Modifier.align(Alignment.TopStart),
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primary
-                    ) {
-                        Text(
-                            "YES ❤️",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                        )
-                    }
-                } else if (offsetX.value < -70f) {
-                    Surface(
-                        modifier = Modifier.align(Alignment.TopEnd),
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.error
-                    ) {
-                        Text(
-                            "PASS",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                        )
-                    }
+            // Live swipe stamp overlay
+            if (swipeOffset > 60f) {
+                val stampAlpha = ((swipeOffset - 60f) / 140f).coerceIn(0f, 1f)
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(24.dp)
+                        .rotate(-14f)
+                        .alpha(stampAlpha),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xE65F7A61),
+                    border = BorderStroke(2.dp, Color.White)
+                ) {
+                    Text(
+                        "YES ❤️",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            } else if (swipeOffset < -60f) {
+                val stampAlpha = ((-swipeOffset - 60f) / 140f).coerceIn(0f, 1f)
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(24.dp)
+                        .rotate(14f)
+                        .alpha(stampAlpha),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xE6B33A3A),
+                    border = BorderStroke(2.dp, Color.White)
+                ) {
+                    Text(
+                        "PASS",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
                 }
             }
         }

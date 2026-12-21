@@ -18,6 +18,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.math.PI
+import kotlin.math.asinh
+import kotlin.math.floor
+import kotlin.math.tan
 
 data class GeoPoint(val lat: Double, val lon: Double, val displayName: String)
 
@@ -124,7 +128,7 @@ class PlaceDiscoveryService(
             .header("X-Goog-Api-Key", apiKey)
             .header(
                 "X-Goog-FieldMask",
-                "places.id,places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.priceLevel,places.primaryTypeDisplayName,places.googleMapsUri"
+                "places.id,places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.priceLevel,places.primaryTypeDisplayName,places.googleMapsUri,places.editorialSummary,places.photos,places.location"
             )
             .post(payload.toRequestBody(jsonMedia))
             .build()
@@ -143,9 +147,18 @@ class PlaceDiscoveryService(
                 val reviewCount = obj["userRatingCount"]?.jsonPrimitive?.intOrNull
                 val address = obj["formattedAddress"]?.jsonPrimitive?.content.orEmpty()
                 val typeName = obj["primaryTypeDisplayName"]?.jsonObject?.get("text")?.jsonPrimitive?.content.orEmpty()
+                val summary = obj["editorialSummary"]?.jsonObject?.get("text")?.jsonPrimitive?.content.orEmpty()
                 val priceLevel = mapPriceLevel(obj["priceLevel"]?.jsonPrimitive?.content.orEmpty())
                 val mapsUrl = obj["googleMapsUri"]?.jsonPrimitive?.content
                     ?: buildMapsSearchUrl("$title $address")
+                val photoName = obj["photos"]?.jsonArray?.firstOrNull()?.jsonObject?.get("name")?.jsonPrimitive?.content
+                val placeLat = obj["location"]?.jsonObject?.get("latitude")?.jsonPrimitive?.doubleOrNull
+                val placeLon = obj["location"]?.jsonObject?.get("longitude")?.jsonPrimitive?.doubleOrNull
+                val imageUrl = when {
+                    !photoName.isNullOrBlank() -> "$googlePlacesBaseUrl/v1/$photoName/media?maxWidthPx=900&key=${URLEncoder.encode(apiKey, "UTF-8")}"
+                    placeLat != null && placeLon != null -> buildMapTilePreviewUrl(placeLat, placeLon)
+                    else -> ""
+                }
 
                 DateIdea(
                     id = "gp_${obj["id"]?.jsonPrimitive?.content ?: UUID.randomUUID()}",
@@ -158,7 +171,11 @@ class PlaceDiscoveryService(
                     reviewCount = reviewCount,
                     priceLevel = priceLevel,
                     mapsUrl = mapsUrl,
-                    notes = listOfNotNull(typeName.takeIf { it.isNotBlank() }, cityLabel.takeIf { it.isNotBlank() }).joinToString(" • ")
+                    imageUrl = imageUrl,
+                    notes = listOfNotNull(
+                        summary.takeIf { it.isNotBlank() },
+                        listOfNotNull(typeName.takeIf { it.isNotBlank() }, cityLabel.takeIf { it.isNotBlank() }).joinToString(" • ").takeIf { it.isNotBlank() }
+                    ).joinToString("\n")
                 )
             }
         }
@@ -291,13 +308,21 @@ class PlaceDiscoveryService(
 
                         val house = props["housenumber"]?.jsonPrimitive?.content.orEmpty()
                         val street = props["street"]?.jsonPrimitive?.content.orEmpty()
+                        val locality = props["locality"]?.jsonPrimitive?.content
+                            ?: props["district"]?.jsonPrimitive?.content.orEmpty()
                         val city = props["city"]?.jsonPrimitive?.content ?: cityLabel
                         val state = props["state"]?.jsonPrimitive?.content.orEmpty()
+                        val postcode = props["postcode"]?.jsonPrimitive?.content.orEmpty()
                         val address = listOf(
                             listOf(house, street).filter { it.isNotBlank() }.joinToString(" "),
                             city,
-                            state
+                            listOf(state, postcode).filter { it.isNotBlank() }.joinToString(" ")
                         ).filter { it.isNotBlank() }.joinToString(", ")
+
+                        val coords = obj["geometry"]?.jsonObject?.get("coordinates")?.jsonArray
+                        val placeLon = coords?.getOrNull(0)?.jsonPrimitive?.doubleOrNull ?: lon
+                        val placeLat = coords?.getOrNull(1)?.jsonPrimitive?.doubleOrNull ?: lat
+                        val imageUrl = buildMapTilePreviewUrl(placeLat, placeLon)
 
                         val kind = props["osm_value"]?.jsonPrimitive?.content
                             ?.replace("_", " ")
@@ -315,7 +340,12 @@ class PlaceDiscoveryService(
                             address = address,
                             city = city,
                             mapsUrl = buildMapsSearchUrl("$name $address"),
-                            notes = listOfNotNull(kind, city.takeIf { it.isNotBlank() }).joinToString(" • ")
+                            imageUrl = imageUrl,
+                            notes = listOfNotNull(
+                                kind,
+                                locality.takeIf { it.isNotBlank() && !it.equals(city, ignoreCase = true) },
+                                city.takeIf { it.isNotBlank() }
+                            ).joinToString(" • ")
                         )
                         if (collected.size >= 15) break
                     }
@@ -383,15 +413,18 @@ class PlaceDiscoveryService(
                     ?: tags["leisure"]?.jsonPrimitive?.content
                     ?: "Place"
 
+                val nodeLat = obj["lat"]?.jsonPrimitive?.doubleOrNull ?: lat
+                val nodeLon = obj["lon"]?.jsonPrimitive?.doubleOrNull ?: lon
                 val osmId = obj["id"]?.jsonPrimitive?.content ?: UUID.randomUUID().toString()
                 DateIdea(
-                    id = "osm_$osmId",
+                    id = "osm_n_$osmId",
                     coupleCode = coupleCode,
                     title = name,
                     category = category,
                     address = address,
                     city = city,
                     mapsUrl = buildMapsSearchUrl("$name $address"),
+                    imageUrl = buildMapTilePreviewUrl(nodeLat, nodeLon),
                     notes = listOfNotNull(
                         kind.replace("_", " ").replaceFirstChar { it.uppercase() },
                         cuisine?.replaceFirstChar { it.uppercase() }
@@ -428,5 +461,18 @@ class PlaceDiscoveryService(
 
     companion object {
         private val US_ZIP_REGEX = Regex("^\\d{5}$")
+
+        /**
+         * Builds a crisp retina (@2x) CartoDB Voyager street-map tile preview URL centered on [lat], [lon]
+         * at zoom 16 (zero API key required).
+         */
+        fun buildMapTilePreviewUrl(lat: Double, lon: Double, zoom: Int = 16): String {
+            val clampedLat = lat.coerceIn(-85.0511, 85.0511)
+            val n = 1 shl zoom
+            val x = floor(((lon + 180.0) / 360.0) * n).toInt().coerceIn(0, n - 1)
+            val latRad = clampedLat * PI / 180.0
+            val y = floor((1.0 - asinh(tan(latRad)) / PI) / 2.0 * n).toInt().coerceIn(0, n - 1)
+            return "https://a.basemaps.cartocdn.com/rastertiles/voyager/$zoom/$x/$y@2x.png"
+        }
     }
 }
