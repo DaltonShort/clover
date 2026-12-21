@@ -422,7 +422,7 @@ class PlaceDiscoveryService(
                 val nodeLon = obj["lon"]?.jsonPrimitive?.doubleOrNull ?: lon
                 val osmId = obj["id"]?.jsonPrimitive?.content ?: UUID.randomUUID().toString()
                 DateIdea(
-                    id = "osm_n_$osmId",
+                    id = "osm_$osmId",
                     coupleCode = coupleCode,
                     title = name,
                     category = category,
