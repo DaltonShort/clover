@@ -604,7 +604,6 @@ private fun DateCardVisual(
         DateCategory.OUT_OF_TOWN -> listOf(Color(0xFF6B5B45), Color(0xFF2F281E))
         DateCategory.DATE_NIGHT -> listOf(Color(0xFF6E473B), Color(0xFF2C1B16))
     }
-    val isMapTile = idea.imageUrl.contains("basemaps.cartocdn.com")
 
     Card(
         modifier = modifier,
@@ -629,29 +628,6 @@ private fun DateCardVisual(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
-            }
-
-            // Center map pin marker when showing a map tile preview
-            if (isMapTile) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondary,
-                    shadowElevation = 6.dp,
-                    border = BorderStroke(2.5.dp, Color.White),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 110.dp)
-                        .size(44.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.LocationOn,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
             }
 
             // Top vignette + Tinder-style deep bottom scrim for razor-sharp typography
