@@ -358,6 +358,7 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
                         onSwipe = { idea, liked -> viewModel.swipeIdea(idea, liked) },
                         onAddCustomIdea = { title, cat, city, notes -> viewModel.addCustomDateIdea(title, cat, city, notes) },
                         onDiscoverPlaces = { city, lat, lon, cat -> viewModel.discoverPlaces(city, lat, lon, cat) },
+                        onEnrichIdea = { viewModel.enrichDateIdeaVisual(it) },
                         onToggleCompleted = { viewModel.toggleDateCompleted(it) },
                         onScheduleMatch = { idea ->
                             viewModel.saveEvent(

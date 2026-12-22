@@ -255,6 +255,25 @@ class CloverRepository(
         return fresh.size
     }
 
+    suspend fun enrichDateIdeaIfMissingImage(idea: DateIdea) {
+        if (idea.imageUrl.isNotBlank() || idea.deleted) return
+        val s = settings.value
+        val enriched = places.enrichVenueVisual(idea, s.googlePlacesApiKey) ?: return
+        if (enriched.imageUrl.isBlank()) return
+        val latest = db.dateIdeaDao().getAll().firstOrNull { it.id == idea.id }?.toDomain() ?: return
+        if (latest.imageUrl.isNotBlank() || latest.deleted) return
+        val updated = latest.copy(
+            imageUrl = enriched.imageUrl,
+            address = enriched.address.ifBlank { latest.address },
+            rating = enriched.rating ?: latest.rating,
+            reviewCount = enriched.reviewCount ?: latest.reviewCount,
+            priceLevel = enriched.priceLevel.ifBlank { latest.priceLevel },
+            mapsUrl = enriched.mapsUrl.ifBlank { latest.mapsUrl },
+            notes = enriched.notes.ifBlank { latest.notes }
+        )
+        db.dateIdeaDao().upsert(updated.toEntity())
+    }
+
     // --- Thinking About You Nudge & Notifications ---
     suspend fun sendNudge(customMessage: String? = null) {
         val s = settings.value

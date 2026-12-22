@@ -14,6 +14,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +67,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -79,9 +83,11 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -107,22 +113,22 @@ fun DateMatchScreen(
     onSwipe: (DateIdea, Boolean) -> Unit,
     onAddCustomIdea: (title: String, category: DateCategory, city: String, notes: String) -> Unit,
     onDiscoverPlaces: (cityQuery: String?, lat: Double?, lon: Double?, category: DateCategory) -> Unit,
+    onEnrichIdea: (DateIdea) -> Unit = {},
     onToggleCompleted: (DateIdea) -> Unit,
     onScheduleMatch: (DateIdea) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
     var subTab by remember { mutableIntStateOf(0) } // 0 = Swipe Deck, 1 = Matches
-    var selectedCategory by remember { mutableStateOf<DateCategory?>(null) }
     var cityInput by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
     var randomPicked by remember { mutableStateOf<DateIdea?>(null) }
 
-    val deck = remember(ideas, settings.activeRole, selectedCategory) {
-        DateMatchEngine.swipeDeckFor(ideas, settings.activeRole, selectedCategory)
+    val deck = remember(ideas, settings.activeRole) {
+        DateMatchEngine.swipeDeckFor(ideas, settings.activeRole, null)
     }
-    val matches = remember(ideas, selectedCategory) {
-        DateMatchEngine.matchedCollection(ideas, selectedCategory, includeCompleted = true)
+    val matches = remember(ideas) {
+        DateMatchEngine.matchedCollection(ideas, null, includeCompleted = true)
     }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
@@ -133,12 +139,21 @@ fun DateMatchScreen(
         if (granted) {
             val loc = getLastKnownLocation(context)
             if (loc != null) {
-                onDiscoverPlaces(null, loc.first, loc.second, selectedCategory ?: DateCategory.RESTAURANT)
+                onDiscoverPlaces(null, loc.first, loc.second, DateCategory.RESTAURANT)
             } else {
                 onShowMessage("Couldn't get GPS fix yet — enter a city or zip above!")
             }
         } else {
             onShowMessage("Location denied — type any city or zip to discover places!")
+        }
+    }
+
+    val triggerCitySearch = {
+        val cat = if (cityInput.isNotBlank()) DateCategory.OUT_OF_TOWN else DateCategory.RESTAURANT
+        if (cityInput.isNotBlank()) {
+            onDiscoverPlaces(cityInput.trim(), null, null, cat)
+        } else {
+            onShowMessage("Type a city/zip or tap the GPS pin for nearby spots")
         }
     }
 
@@ -156,63 +171,72 @@ fun DateMatchScreen(
             )
         }
 
-        // Category Filter Chips
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                FilterChip(
-                    selected = selectedCategory == null,
-                    onClick = { selectedCategory = null },
-                    label = { Text("All") }
-                )
-            }
-            items(DateCategory.entries) { cat ->
-                FilterChip(
-                    selected = selectedCategory == cat,
-                    onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                    label = { Text(cat.label) }
-                )
-            }
-        }
-
         if (subTab == 0) {
-            // Location & Discovery Bar (Near Me GPS or Out-of-Town City)
+            // Compact single-row search + GPS + Add bar so the card gets maximum vertical room
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                OutlinedTextField(
-                    value = cityInput,
-                    onValueChange = { cityInput = it },
-                    placeholder = { Text("City or zip (in or out of town)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(16.dp),
-                    trailingIcon = {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 14.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (cityInput.isEmpty()) {
+                                Text(
+                                    text = "City or zip...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = cityInput,
+                                onValueChange = { cityInput = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { if (!isDiscovering) triggerCitySearch() }),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                         IconButton(
-                            onClick = {
-                                val cat = selectedCategory ?: if (cityInput.isNotBlank()) DateCategory.OUT_OF_TOWN else DateCategory.RESTAURANT
-                                if (cityInput.isNotBlank()) {
-                                    onDiscoverPlaces(cityInput.trim(), null, null, cat)
-                                } else {
-                                    onShowMessage("Type a city/zip or tap the GPS pin for nearby spots")
-                                }
-                            },
-                            enabled = !isDiscovering
+                            onClick = triggerCitySearch,
+                            enabled = !isDiscovering,
+                            modifier = Modifier.size(32.dp)
                         ) {
                             if (isDiscovering) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             } else {
-                                Icon(Icons.Rounded.Search, contentDescription = "Search city")
+                                Icon(
+                                    Icons.Rounded.Search,
+                                    contentDescription = "Search city",
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
-                )
+                }
                 FilledIconButton(
                     onClick = {
                         val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -220,7 +244,7 @@ fun DateMatchScreen(
                         if (hasFine || hasCoarse) {
                             val loc = getLastKnownLocation(context)
                             if (loc != null) {
-                                onDiscoverPlaces(null, loc.first, loc.second, selectedCategory ?: DateCategory.RESTAURANT)
+                                onDiscoverPlaces(null, loc.first, loc.second, DateCategory.RESTAURANT)
                             } else {
                                 onShowMessage("No GPS fix yet — type a city or zip instead!")
                             }
@@ -230,22 +254,22 @@ fun DateMatchScreen(
                             )
                         }
                     },
-                    enabled = !isDiscovering
+                    enabled = !isDiscovering,
+                    modifier = Modifier.size(36.dp)
                 ) {
-                    Icon(Icons.Rounded.MyLocation, contentDescription = "Find near me")
+                    Icon(Icons.Rounded.MyLocation, contentDescription = "Find near me", modifier = Modifier.size(18.dp))
                 }
                 FilledIconButton(
                     onClick = { showAddDialog = true },
+                    modifier = Modifier.size(36.dp),
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Add custom date idea")
+                    Icon(Icons.Rounded.Add, contentDescription = "Add custom date idea", modifier = Modifier.size(18.dp))
                 }
             }
-
-            Spacer(Modifier.height(12.dp))
 
             // Swipe Deck Area
             if (deck.isEmpty()) {
@@ -275,10 +299,20 @@ fun DateMatchScreen(
             } else {
                 val topCard = deck.first()
                 val nextCard = deck.getOrNull(1)
+                LaunchedEffect(topCard.id, topCard.imageUrl) {
+                    if (topCard.imageUrl.isBlank()) {
+                        onEnrichIdea(topCard)
+                    }
+                }
+                LaunchedEffect(nextCard?.id, nextCard?.imageUrl) {
+                    if (nextCard != null && nextCard.imageUrl.isBlank()) {
+                        onEnrichIdea(nextCard)
+                    }
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -295,8 +329,8 @@ fun DateMatchScreen(
                                 onOpenMaps = {},
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .scale(0.95f)
-                                    .offset(y = 10.dp)
+                                    .scale(0.96f)
+                                    .offset(y = 8.dp)
                                     .alpha(0.65f)
                             )
                         }
@@ -319,30 +353,30 @@ fun DateMatchScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 14.dp),
+                            .padding(vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         FilledIconButton(
                             onClick = { onSwipe(topCard, false) },
-                            modifier = Modifier.size(64.dp),
+                            modifier = Modifier.size(52.dp),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceVariant,
                                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Pass", modifier = Modifier.size(30.dp))
+                            Icon(Icons.Rounded.Close, contentDescription = "Pass", modifier = Modifier.size(26.dp))
                         }
 
                         FilledIconButton(
                             onClick = { onSwipe(topCard, true) },
-                            modifier = Modifier.size(72.dp),
+                            modifier = Modifier.size(58.dp),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.secondary,
                                 contentColor = MaterialTheme.colorScheme.onSecondary
                             )
                         ) {
-                            Icon(Icons.Rounded.Favorite, contentDescription = "Swipe Yes", modifier = Modifier.size(34.dp))
+                            Icon(Icons.Rounded.Favorite, contentDescription = "Swipe Yes", modifier = Modifier.size(28.dp))
                         }
                     }
                 }
@@ -357,7 +391,7 @@ fun DateMatchScreen(
                 item {
                     Button(
                         onClick = {
-                            val picked = DateMatchEngine.pickRandomMatch(ideas, selectedCategory)
+                            val picked = DateMatchEngine.pickRandomMatch(ideas, null)
                             if (picked != null) {
                                 randomPicked = picked
                             } else {
@@ -630,18 +664,18 @@ private fun DateCardVisual(
                 )
             }
 
-            // Top vignette + Tinder-style deep bottom scrim for razor-sharp typography
+            // Light top vignette + smooth bottom dark scrim so the business photo shines through
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to Color(0x88101712),
-                                0.22f to Color.Transparent,
-                                0.42f to Color(0x33101712),
-                                0.68f to Color(0xCC101712),
-                                1.0f to Color(0xF50E1510)
+                                0.0f to Color(0x55000000),
+                                0.18f to Color.Transparent,
+                                0.45f to Color.Transparent,
+                                0.68f to Color(0xBF0C120E),
+                                1.0f to Color(0xF20A0F0C)
                             )
                         )
                     )
@@ -799,52 +833,38 @@ private fun DateCardVisual(
                         Text(
                             text = summaryLine,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.85f),
-                            maxLines = 3,
+                            color = Color.White.copy(alpha = 0.9f),
+                            maxLines = 4,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
 
                     // One-tap Google Maps photos & reviews pill right on the card
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (idea.mapsUrl.isNotBlank()) {
-                            Surface(
-                                onClick = { onOpenMaps(idea.mapsUrl) },
-                                shape = CircleShape,
-                                color = Color.White.copy(alpha = 0.18f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f))
+                    if (idea.mapsUrl.isNotBlank()) {
+                        Surface(
+                            onClick = { onOpenMaps(idea.mapsUrl) },
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Map,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "Photos & Reviews on Google",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White
-                                    )
-                                }
+                                Icon(
+                                    Icons.Rounded.Map,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Photos & Reviews on Google",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White
+                                )
                             }
-                        } else {
-                            Spacer(Modifier.width(1.dp))
                         }
-
-                        Text(
-                            text = "← Pass  |  Yes →",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.72f)
-                        )
                     }
                 }
             }
