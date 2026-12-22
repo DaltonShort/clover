@@ -33,7 +33,8 @@ class PlaceDiscoveryService(
     private val googlePlacesBaseUrl: String = "https://places.googleapis.com",
     private val nominatimBaseUrl: String = "https://nominatim.openstreetmap.org",
     private val overpassBaseUrl: String = "https://overpass-api.de/api/interpreter",
-    private val photonBaseUrl: String = "https://photon.komoot.io"
+    private val photonBaseUrl: String = "https://photon.komoot.io",
+    private val wikipediaBaseUrl: String = "https://en.wikipedia.org"
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -327,7 +328,9 @@ class PlaceDiscoveryService(
                         val coords = obj["geometry"]?.jsonObject?.get("coordinates")?.jsonArray
                         val placeLon = coords?.getOrNull(0)?.jsonPrimitive?.doubleOrNull ?: lon
                         val placeLat = coords?.getOrNull(1)?.jsonPrimitive?.doubleOrNull ?: lat
-                        val imageUrl = buildMapTilePreviewUrl(placeLat, placeLon)
+                        val wikiPreview = fetchWikipediaVenuePreview(name, city)
+                        val imageUrl = wikiPreview?.first?.takeIf { it.isNotBlank() }
+                            ?: buildMapTilePreviewUrl(placeLat, placeLon)
 
                         val kind = props["osm_value"]?.jsonPrimitive?.content
                             ?.replace("_", " ")
@@ -336,6 +339,12 @@ class PlaceDiscoveryService(
                         val osmType = props["osm_type"]?.jsonPrimitive?.content?.lowercase().orEmpty()
                         val osmId = props["osm_id"]?.jsonPrimitive?.content ?: UUID.randomUUID().toString()
                         val cardId = if (osmType.isNotBlank()) "osm_${osmType}_$osmId" else "osm_$osmId"
+
+                        val tagSummary = listOfNotNull(
+                            kind,
+                            locality.takeIf { it.isNotBlank() && !it.equals(city, ignoreCase = true) },
+                            city.takeIf { it.isNotBlank() }
+                        ).joinToString(" • ")
 
                         collected += DateIdea(
                             id = cardId,
@@ -347,10 +356,9 @@ class PlaceDiscoveryService(
                             mapsUrl = buildMapsSearchUrl("$name $address"),
                             imageUrl = imageUrl,
                             notes = listOfNotNull(
-                                kind,
-                                locality.takeIf { it.isNotBlank() && !it.equals(city, ignoreCase = true) },
-                                city.takeIf { it.isNotBlank() }
-                            ).joinToString(" • ")
+                                wikiPreview?.second?.takeIf { it.isNotBlank() },
+                                tagSummary.takeIf { it.isNotBlank() }
+                            ).joinToString("\n")
                         )
                         if (collected.size >= 15) break
                     }
@@ -458,6 +466,110 @@ class PlaceDiscoveryService(
         else -> ""
     }
 
+    /**
+     * Backfills a real business photo (via Google Places when [googleApiKey] is configured, or
+     * Wikipedia + street-map preview in zero-key mode) for existing cards that lack an [DateIdea.imageUrl].
+     */
+    suspend fun enrichVenueVisual(idea: DateIdea, googleApiKey: String?): DateIdea? = withContext(Dispatchers.IO) {
+        val query = listOf(idea.title, idea.address.ifBlank { idea.city })
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .trim()
+        if (query.isBlank()) return@withContext null
+
+        if (!googleApiKey.isNullOrBlank()) {
+            val gpMatch = runCatching {
+                searchGooglePlaces(
+                    coupleCode = idea.coupleCode,
+                    query = query,
+                    lat = null,
+                    lon = null,
+                    category = idea.category,
+                    cityLabel = idea.city,
+                    apiKey = googleApiKey.trim()
+                ).firstOrNull { isMatchingVenueTitle(idea.title, it.title) }
+            }.getOrNull()
+            if (gpMatch != null && gpMatch.imageUrl.isNotBlank()) {
+                return@withContext idea.copy(
+                    imageUrl = gpMatch.imageUrl,
+                    address = idea.address.ifBlank { gpMatch.address },
+                    rating = idea.rating ?: gpMatch.rating,
+                    reviewCount = idea.reviewCount ?: gpMatch.reviewCount,
+                    priceLevel = idea.priceLevel.ifBlank { gpMatch.priceLevel },
+                    mapsUrl = idea.mapsUrl.ifBlank { gpMatch.mapsUrl },
+                    notes = idea.notes.ifBlank { gpMatch.notes }
+                )
+            }
+        }
+
+        val wiki = fetchWikipediaVenuePreview(idea.title, idea.city)
+        if (wiki != null && wiki.first.isNotBlank()) {
+            val mergedNotes = if (wiki.second.isNotBlank() && !idea.notes.contains(wiki.second)) {
+                listOf(wiki.second, idea.notes).filter { it.isNotBlank() }.joinToString("\n")
+            } else {
+                idea.notes
+            }
+            return@withContext idea.copy(imageUrl = wiki.first, notes = mergedNotes)
+        }
+
+        val geo = geocodeCity(idea.address.ifBlank { "${idea.title} ${idea.city}".trim() })
+        if (geo != null) {
+            return@withContext idea.copy(imageUrl = buildMapTilePreviewUrl(geo.lat, geo.lon))
+        }
+        null
+    }
+
+    private fun fetchWikipediaVenuePreview(name: String, city: String): Pair<String, String>? = runCatching {
+        val searchQuery = listOf(name, city).filter { it.isNotBlank() }.joinToString(" ").trim()
+        if (searchQuery.length < 3) return@runCatching null
+        val url = "$wikipediaBaseUrl/w/api.php?action=query&generator=search" +
+            "&gsrsearch=${URLEncoder.encode(searchQuery, "UTF-8")}&gsrlimit=1" +
+            "&prop=pageimages|extracts&piprop=thumbnail&pithumbsize=900" +
+            "&exintro=1&explaintext=1&exsentences=2&format=json"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", userAgent)
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            val pages = json.parseToJsonElement(resp.body?.string().orEmpty())
+                .jsonObject["query"]?.jsonObject?.get("pages")?.jsonObject
+                ?: return@runCatching null
+            val page = pages.values.firstOrNull()?.jsonObject ?: return@runCatching null
+            val pageTitle = page["title"]?.jsonPrimitive?.content.orEmpty()
+            if (!isMatchingVenueTitle(name, pageTitle)) return@runCatching null
+            val thumb = page["thumbnail"]?.jsonObject?.get("source")?.jsonPrimitive?.content.orEmpty()
+            if (!isTrustedImageUrl(thumb)) return@runCatching null
+            val extract = page["extract"]?.jsonPrimitive?.content?.trim().orEmpty()
+            thumb to extract
+        }
+    }.getOrNull()
+
+    private fun isMatchingVenueTitle(venueName: String, pageTitle: String): Boolean {
+        val genericWords = setOf(
+            "the", "and", "for", "with", "cafe", "coffee", "restaurant", "grill",
+            "bar", "pub", "park", "museum", "house", "kitchen", "bakery", "pizza",
+            "bistro", "tavern", "club", "center", "centre", "garden", "gardens",
+            "hotel", "inn", "market", "shop", "store", "lounge", "brewery"
+        )
+        val venueTokens = venueName.lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 4 && it !in genericWords }
+            .toSet()
+        if (venueTokens.isEmpty()) return false
+        val titleTokens = pageTitle.lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 4 }
+            .toSet()
+        val matched = venueTokens.count { it in titleTokens }
+        return if (venueTokens.size >= 2) {
+            matched == venueTokens.size
+        } else {
+            matched == 1 && titleTokens.size <= 3
+        }
+    }
+
     private fun resolveGooglePhotoUri(photoName: String, apiKey: String): String? = runCatching {
         val req = Request.Builder()
             .url("$googlePlacesBaseUrl/v1/$photoName/media?maxWidthPx=900&skipHttpRedirect=true")
@@ -487,7 +599,15 @@ class PlaceDiscoveryService(
             "d.basemaps.cartocdn.com",
             "lh3.googleusercontent.com",
             "lh4.googleusercontent.com",
-            "lh5.googleusercontent.com"
+            "lh5.googleusercontent.com",
+            "lh6.googleusercontent.com",
+            "streetviewpixels-pa.googleapis.com",
+            "geo0.ggpht.com",
+            "geo1.ggpht.com",
+            "geo2.ggpht.com",
+            "geo3.ggpht.com",
+            "thumb.wikimedia.org",
+            "upload.wikimedia.org"
         )
 
         /**

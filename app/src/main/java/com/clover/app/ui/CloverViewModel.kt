@@ -329,6 +329,17 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
         scheduleAutoSync()
     }
 
+    private val attemptedEnrichIds = mutableSetOf<String>()
+
+    fun enrichDateIdeaVisual(idea: DateIdea) {
+        if (idea.imageUrl.isNotBlank()) return
+        if (!idea.id.startsWith("osm_") && !idea.id.startsWith("gp_")) return
+        if (!attemptedEnrichIds.add(idea.id)) return
+        viewModelScope.launch {
+            runCatching { repo.enrichDateIdeaIfMissingImage(idea) }
+        }
+    }
+
     fun discoverPlaces(cityQuery: String?, lat: Double?, lon: Double?, category: DateCategory) = viewModelScope.launch {
         _isDiscovering.value = true
         val count = runCatching { repo.discoverNearbyPlaces(cityQuery, lat, lon, category) }.getOrDefault(-1)

@@ -99,7 +99,8 @@ class PlaceDiscoveryServiceTest {
             val service = PlaceDiscoveryService(
                 nominatimBaseUrl = "http://127.0.0.1:1",
                 overpassBaseUrl = "http://127.0.0.1:1/api/interpreter",
-                photonBaseUrl = "http://127.0.0.1:$port"
+                photonBaseUrl = "http://127.0.0.1:$port",
+                wikipediaBaseUrl = "http://127.0.0.1:1"
             )
 
             val byCity = service.discoverPlaces(
@@ -130,5 +131,15 @@ class PlaceDiscoveryServiceTest {
             server.close()
             worker.join(2000)
         }
+    }
+
+    @Test
+    fun `isTrustedImageUrl allows Google Maps and Wikimedia photos and blocks untrusted hosts or keys`() {
+        assertTrue(PlaceDiscoveryService.isTrustedImageUrl("https://lh3.googleusercontent.com/places/photo123"))
+        assertTrue(PlaceDiscoveryService.isTrustedImageUrl("https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a1/Photo.jpg/960px-Photo.jpg"))
+        assertTrue(PlaceDiscoveryService.isTrustedImageUrl("https://a.basemaps.cartocdn.com/rastertiles/voyager/16/17657/24829@2x.png"))
+        assertEquals(false, PlaceDiscoveryService.isTrustedImageUrl("https://evil.example.com/tracker.png"))
+        assertEquals(false, PlaceDiscoveryService.isTrustedImageUrl("https://lh3.googleusercontent.com/photo?key=secret"))
+        assertEquals(false, PlaceDiscoveryService.isTrustedImageUrl("http://lh3.googleusercontent.com/insecure"))
     }
 }
