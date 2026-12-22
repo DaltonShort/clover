@@ -257,21 +257,24 @@ class CloverRepository(
 
     suspend fun enrichDateIdeaIfMissingImage(idea: DateIdea) {
         if (idea.imageUrl.isNotBlank() || idea.deleted) return
+        if (!idea.id.startsWith("osm_") && !idea.id.startsWith("gp_")) return
         val s = settings.value
         val enriched = places.enrichVenueVisual(idea, s.googlePlacesApiKey) ?: return
         if (enriched.imageUrl.isBlank()) return
-        val latest = db.dateIdeaDao().getAll().firstOrNull { it.id == idea.id }?.toDomain() ?: return
-        if (latest.imageUrl.isNotBlank() || latest.deleted) return
-        val updated = latest.copy(
-            imageUrl = enriched.imageUrl,
-            address = enriched.address.ifBlank { latest.address },
-            rating = enriched.rating ?: latest.rating,
-            reviewCount = enriched.reviewCount ?: latest.reviewCount,
-            priceLevel = enriched.priceLevel.ifBlank { latest.priceLevel },
-            mapsUrl = enriched.mapsUrl.ifBlank { latest.mapsUrl },
-            notes = enriched.notes.ifBlank { latest.notes }
-        )
-        db.dateIdeaDao().upsert(updated.toEntity())
+        db.withTransaction {
+            val latest = db.dateIdeaDao().getAll().firstOrNull { it.id == idea.id }?.toDomain() ?: return@withTransaction
+            if (latest.imageUrl.isNotBlank() || latest.deleted) return@withTransaction
+            val updated = latest.copy(
+                imageUrl = enriched.imageUrl,
+                address = latest.address.ifBlank { enriched.address },
+                rating = latest.rating ?: enriched.rating,
+                reviewCount = latest.reviewCount ?: enriched.reviewCount,
+                priceLevel = latest.priceLevel.ifBlank { enriched.priceLevel },
+                mapsUrl = latest.mapsUrl.ifBlank { enriched.mapsUrl },
+                notes = latest.notes.ifBlank { enriched.notes }
+            )
+            db.dateIdeaDao().upsert(updated.toEntity())
+        }
     }
 
     // --- Thinking About You Nudge & Notifications ---

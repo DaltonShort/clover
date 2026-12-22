@@ -333,6 +333,7 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
 
     fun enrichDateIdeaVisual(idea: DateIdea) {
         if (idea.imageUrl.isNotBlank()) return
+        if (!idea.id.startsWith("osm_") && !idea.id.startsWith("gp_")) return
         if (!attemptedEnrichIds.add(idea.id)) return
         viewModelScope.launch {
             runCatching { repo.enrichDateIdeaIfMissingImage(idea) }
