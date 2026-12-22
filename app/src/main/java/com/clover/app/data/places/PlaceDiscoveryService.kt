@@ -487,17 +487,17 @@ class PlaceDiscoveryService(
                     category = idea.category,
                     cityLabel = idea.city,
                     apiKey = googleApiKey.trim()
-                ).firstOrNull()
+                ).firstOrNull { isMatchingVenueTitle(idea.title, it.title) }
             }.getOrNull()
             if (gpMatch != null && gpMatch.imageUrl.isNotBlank()) {
                 return@withContext idea.copy(
                     imageUrl = gpMatch.imageUrl,
-                    address = gpMatch.address.ifBlank { idea.address },
-                    rating = gpMatch.rating ?: idea.rating,
-                    reviewCount = gpMatch.reviewCount ?: idea.reviewCount,
-                    priceLevel = gpMatch.priceLevel.ifBlank { idea.priceLevel },
-                    mapsUrl = gpMatch.mapsUrl.ifBlank { idea.mapsUrl },
-                    notes = gpMatch.notes.ifBlank { idea.notes }
+                    address = idea.address.ifBlank { gpMatch.address },
+                    rating = idea.rating ?: gpMatch.rating,
+                    reviewCount = idea.reviewCount ?: gpMatch.reviewCount,
+                    priceLevel = idea.priceLevel.ifBlank { gpMatch.priceLevel },
+                    mapsUrl = idea.mapsUrl.ifBlank { gpMatch.mapsUrl },
+                    notes = idea.notes.ifBlank { gpMatch.notes }
                 )
             }
         }
@@ -562,7 +562,12 @@ class PlaceDiscoveryService(
             .split(Regex("[^a-z0-9]+"))
             .filter { it.length >= 4 }
             .toSet()
-        return venueTokens.any { it in titleTokens }
+        val matched = venueTokens.count { it in titleTokens }
+        return if (venueTokens.size >= 2) {
+            matched == venueTokens.size
+        } else {
+            matched == 1 && titleTokens.size <= 3
+        }
     }
 
     private fun resolveGooglePhotoUri(photoName: String, apiKey: String): String? = runCatching {
