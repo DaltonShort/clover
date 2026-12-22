@@ -271,7 +271,11 @@ class CloverRepository(
                 reviewCount = latest.reviewCount ?: enriched.reviewCount,
                 priceLevel = latest.priceLevel.ifBlank { enriched.priceLevel },
                 mapsUrl = latest.mapsUrl.ifBlank { enriched.mapsUrl },
-                notes = latest.notes.ifBlank { enriched.notes }
+                notes = if (enriched.notes.length > latest.notes.length && enriched.notes.contains(latest.notes)) {
+                    enriched.notes
+                } else {
+                    latest.notes.ifBlank { enriched.notes }
+                }
             )
             db.dateIdeaDao().upsert(updated.toEntity())
         }
