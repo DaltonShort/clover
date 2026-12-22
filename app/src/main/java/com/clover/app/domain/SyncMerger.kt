@@ -43,6 +43,7 @@ object SyncMerger {
                 val voteA = if (base.partnerAVote != SwipeVote.NONE) base.partnerAVote else other.partnerAVote
                 val voteB = if (base.partnerBVote != SwipeVote.NONE) base.partnerBVote else other.partnerBVote
                 merged[item.id] = base.copy(
+                    imageUrl = base.imageUrl.ifBlank { other.imageUrl },
                     partnerAVote = voteA,
                     partnerBVote = voteB,
                     completed = base.completed,

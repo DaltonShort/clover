@@ -92,6 +92,7 @@ data class DateIdea(
     val reviewCount: Int? = null,
     val priceLevel: String = "",
     val mapsUrl: String = "",
+    val imageUrl: String = "",
     val notes: String = "",
     val partnerAVote: SwipeVote = SwipeVote.NONE,
     val partnerBVote: SwipeVote = SwipeVote.NONE,

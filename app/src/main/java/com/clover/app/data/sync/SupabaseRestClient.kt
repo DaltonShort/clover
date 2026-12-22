@@ -157,12 +157,22 @@ class SupabaseRestClient(
     suspend fun fetchDateIdeas(url: String, key: String, coupleCode: String): List<DateIdea> =
         getRows<DateIdeaDto>(url, key, "date_ideas", coupleCode).map {
             DateIdea(
-                it.id, it.coupleCode, it.title,
-                runCatching { DateCategory.valueOf(it.category) }.getOrDefault(DateCategory.DATE_NIGHT),
-                it.address, it.city, it.rating, it.reviewCount, it.priceLevel, it.mapsUrl, it.notes,
-                runCatching { SwipeVote.valueOf(it.partnerAVote) }.getOrDefault(SwipeVote.NONE),
-                runCatching { SwipeVote.valueOf(it.partnerBVote) }.getOrDefault(SwipeVote.NONE),
-                it.completed, it.updatedAt, it.deleted
+                id = it.id,
+                coupleCode = it.coupleCode,
+                title = it.title,
+                category = runCatching { DateCategory.valueOf(it.category) }.getOrDefault(DateCategory.DATE_NIGHT),
+                address = it.address,
+                city = it.city,
+                rating = it.rating,
+                reviewCount = it.reviewCount,
+                priceLevel = it.priceLevel,
+                mapsUrl = it.mapsUrl,
+                notes = it.notes,
+                partnerAVote = runCatching { SwipeVote.valueOf(it.partnerAVote) }.getOrDefault(SwipeVote.NONE),
+                partnerBVote = runCatching { SwipeVote.valueOf(it.partnerBVote) }.getOrDefault(SwipeVote.NONE),
+                completed = it.completed,
+                updatedAt = it.updatedAt,
+                deleted = it.deleted
             )
         }
 

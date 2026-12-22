@@ -97,6 +97,7 @@ data class DateIdeaEntity(
     val reviewCount: Int?,
     val priceLevel: String,
     val mapsUrl: String,
+    val imageUrl: String = "",
     val notes: String,
     val partnerAVote: String,
     val partnerBVote: String,
@@ -115,6 +116,7 @@ data class DateIdeaEntity(
         reviewCount = reviewCount,
         priceLevel = priceLevel,
         mapsUrl = mapsUrl,
+        imageUrl = imageUrl,
         notes = notes,
         partnerAVote = runCatching { SwipeVote.valueOf(partnerAVote) }.getOrDefault(SwipeVote.NONE),
         partnerBVote = runCatching { SwipeVote.valueOf(partnerBVote) }.getOrDefault(SwipeVote.NONE),
@@ -126,7 +128,7 @@ data class DateIdeaEntity(
 
 fun DateIdea.toEntity() = DateIdeaEntity(
     id, coupleCode, title, category.name, address, city, rating, reviewCount,
-    priceLevel, mapsUrl, notes, partnerAVote.name, partnerBVote.name, completed, updatedAt, deleted
+    priceLevel, mapsUrl, imageUrl, notes, partnerAVote.name, partnerBVote.name, completed, updatedAt, deleted
 )
 
 @Entity(tableName = "activity_notifications")

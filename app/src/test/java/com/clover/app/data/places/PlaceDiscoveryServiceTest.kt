@@ -113,6 +113,8 @@ class PlaceDiscoveryServiceTest {
             assertEquals(2, byCity.size)
             assertEquals("Lindey's Restaurant", byCity[0].title)
             assertTrue(byCity[0].address.contains("169 E Beck St"))
+            assertTrue(byCity[0].imageUrl.startsWith("https://a.basemaps.cartocdn.com/rastertiles/voyager/16/"))
+            assertTrue(byCity[0].imageUrl.endsWith("@2x.png"))
 
             val byGps = service.discoverPlaces(
                 coupleCode = "CLVR26",
