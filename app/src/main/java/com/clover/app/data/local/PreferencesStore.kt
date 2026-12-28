@@ -1,6 +1,7 @@
 package com.clover.app.data.local
 
 import android.content.Context
+import com.clover.app.data.sync.GitHubRepoSyncClient
 import com.clover.app.domain.PartnerRole
 import com.clover.app.domain.SyncMerger
 import com.clover.app.domain.ThemeMode
@@ -18,10 +19,15 @@ data class CloverSettings(
     val supabaseAnonKey: String = "",
     val googlePlacesApiKey: String = "",
     val lastPartnerAddress: String = "",
+    val githubSyncRepo: String = "",
+    val githubSyncToken: String = "",
     val seeded: Boolean = false
 ) {
     val isSupabaseConfigured: Boolean
         get() = supabaseUrl.isNotBlank() && supabaseAnonKey.isNotBlank()
+
+    val isGitHubSyncConfigured: Boolean
+        get() = githubSyncRepo.isNotBlank() && githubSyncToken.isNotBlank()
 
     fun nameFor(role: PartnerRole): String =
         if (role == PartnerRole.PARTNER_A) partnerAName else partnerBName
@@ -56,12 +62,19 @@ class PreferencesStore(context: Context) {
             supabaseAnonKey = prefs.getString("supabase_anon_key", "") ?: "",
             googlePlacesApiKey = prefs.getString("google_places_key", "") ?: "",
             lastPartnerAddress = prefs.getString("last_partner_address", "") ?: "",
+            githubSyncRepo = prefs.getString("github_sync_repo", "") ?: "",
+            githubSyncToken = prefs.getString("github_sync_token", "") ?: "",
             seeded = prefs.getBoolean("seeded", false)
         )
     }
 
     fun update(transform: (CloverSettings) -> CloverSettings) {
         val next = transform(_settings.value)
+        val normalizedGitHubRepo = if (next.githubSyncRepo.isBlank()) {
+            ""
+        } else {
+            GitHubRepoSyncClient.normalizeRepoSlug(next.githubSyncRepo).ifBlank { next.githubSyncRepo.trim() }
+        }
         prefs.edit()
             .putString("couple_code", SyncMerger.normalizeCoupleCode(next.coupleCode).ifBlank { "CLVR26" })
             .putString("active_role", next.activeRole.name)
@@ -72,6 +85,8 @@ class PreferencesStore(context: Context) {
             .putString("supabase_anon_key", next.supabaseAnonKey.trim())
             .putString("google_places_key", next.googlePlacesApiKey.trim())
             .putString("last_partner_address", next.lastPartnerAddress.trim())
+            .putString("github_sync_repo", normalizedGitHubRepo)
+            .putString("github_sync_token", next.githubSyncToken.trim())
             .putBoolean("seeded", next.seeded)
             .apply()
         _settings.value = load()

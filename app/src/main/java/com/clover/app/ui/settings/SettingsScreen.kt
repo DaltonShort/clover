@@ -21,12 +21,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -49,6 +52,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.clover.app.data.local.CloverSettings
 import com.clover.app.domain.PartnerRole
@@ -71,8 +76,11 @@ fun SettingsScreen(
         partnerAName: String,
         partnerBName: String,
         themeMode: ThemeMode,
-        googlePlacesApiKey: String
+        googlePlacesApiKey: String,
+        githubSyncRepo: String,
+        githubSyncToken: String
     ) -> Unit,
+    onSaveGitHubSync: (repoSlug: String, token: String) -> Unit,
     onSyncNow: () -> Unit,
     onRefreshWifi: () -> Unit,
     onManualWifiSync: (String) -> Unit,
@@ -87,6 +95,9 @@ fun SettingsScreen(
     var partnerBName by remember(settings.partnerBName) { mutableStateOf(settings.partnerBName) }
     var themeMode by remember(settings.themeMode) { mutableStateOf(settings.themeMode) }
     var googlePlacesKey by remember(settings.googlePlacesApiKey) { mutableStateOf(settings.googlePlacesApiKey) }
+    var githubSyncRepo by remember(settings.githubSyncRepo) { mutableStateOf(settings.githubSyncRepo) }
+    var githubSyncToken by remember(settings.githubSyncToken) { mutableStateOf(settings.githubSyncToken) }
+    var showGitHubToken by remember { mutableStateOf(false) }
     var manualAddress by remember(settings.lastPartnerAddress) { mutableStateOf(settings.lastPartnerAddress) }
 
     LazyColumn(
@@ -96,6 +107,103 @@ fun SettingsScreen(
     ) {
         item {
             Text("Settings & Pairing", style = MaterialTheme.typography.headlineMedium)
+        }
+
+        // Anywhere Sync via Private GitHub Repo (Works on cellular & different networks)
+        item {
+            SectionCard(title = "Anywhere Sync (Private GitHub Repo · Free)") {
+                val cloudConfigured = settings.isGitHubSyncConfigured
+                val cloudSynced = lanSyncState.lastCloudSyncedAtMillis != null
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (cloudConfigured) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (cloudConfigured) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outline
+                                )
+                        )
+                        Text(
+                            text = when {
+                                cloudSynced -> "Auto-syncing automatically from anywhere"
+                                cloudConfigured -> "Configured (${settings.githubSyncRepo}) · ready to sync"
+                                else -> "Not set up yet — syncs calendar, lists, dates & nudges on any network"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                Text(
+                    "1. Create a private GitHub repo (e.g. DaltonShort/clover-sync).\n" +
+                        "2. Create a Fine-Grained Personal Access Token for only that repo with Contents: Read and write.\n" +
+                        "3. Paste both below on each phone with the same Couple Code.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedTextField(
+                    value = githubSyncRepo,
+                    onValueChange = { githubSyncRepo = it },
+                    label = { Text("Private GitHub Repo (owner/repo)") },
+                    placeholder = { Text("DaltonShort/clover-sync") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = githubSyncToken,
+                    onValueChange = { githubSyncToken = it },
+                    label = { Text("Fine-Grained GitHub Token") },
+                    placeholder = { Text("github_pat_...") },
+                    singleLine = true,
+                    visualTransformation = if (showGitHubToken) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showGitHubToken = !showGitHubToken }) {
+                            Icon(
+                                if (showGitHubToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showGitHubToken) "Hide token" else "Show token"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                lanSyncState.lastCloudSyncMessage?.let { msg ->
+                    Text(
+                        msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+
+                Button(
+                    onClick = { onSaveGitHubSync(githubSyncRepo, githubSyncToken) },
+                    enabled = !isSyncing,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.CloudDone, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isSyncing) "Syncing..." else "Save & Sync Now")
+                }
+            }
         }
 
         // Home Wi-Fi Peer-to-Peer Sync (Zero accounts or servers)
@@ -389,7 +497,7 @@ fun SettingsScreen(
                 onClick = {
                     onSaveSettings(
                         coupleCode, activeRole, partnerAName, partnerBName,
-                        themeMode, googlePlacesKey
+                        themeMode, googlePlacesKey, githubSyncRepo, githubSyncToken
                     )
                 },
                 modifier = Modifier.fillMaxWidth(),
