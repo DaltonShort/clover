@@ -23,6 +23,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.nio.charset.StandardCharsets
 import java.util.Base64
+import java.util.Collections
 import java.util.concurrent.TimeUnit
 
 @Serializable
@@ -32,6 +33,7 @@ data class GitHubSyncSnapshot(
     val updatedAt: Long = 0L,
     val lastEditorRole: PartnerRole = PartnerRole.PARTNER_A,
     val lastEditorName: String = "",
+    val lastEditorDeviceId: String = "",
     val milestones: List<Milestone> = emptyList(),
     val calendarEvents: List<CalendarEvent> = emptyList(),
     val listItems: List<ListItem> = emptyList(),
@@ -67,6 +69,55 @@ class GitHubRepoSyncClient(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val normalizedBaseUrl = baseUrl.trimEnd('/')
+    private val verifiedPrivateRepos: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+
+    private fun ensurePrivateRepo(slug: String, token: String) {
+        if (slug in verifiedPrivateRepos) return
+        val request = Request.Builder()
+            .url("$normalizedBaseUrl/repos/$slug")
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("User-Agent", "Clover-Android")
+            .get()
+            .build()
+        client.newCall(request).execute().use { resp ->
+            when (resp.code) {
+                401 -> throw SecurityException("GitHub token is invalid or expired.")
+                403 -> throw SecurityException("GitHub token lacks permission for '$slug'.")
+                404 -> error("Private repo '$slug' not found or token cannot access it.")
+                in 200..299 -> {
+                    val body = resp.body?.string().orEmpty()
+                    val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                    val isPrivate = obj?.get("private")?.jsonPrimitive?.content?.equals("true", ignoreCase = true) == true
+                    if (!isPrivate) {
+                        throw SecurityException("Refusing to sync to public repo '$slug' — make the repo Private on GitHub first.")
+                    }
+                    verifiedPrivateRepos.add(slug)
+                }
+                else -> error("Could not verify GitHub repo visibility (HTTP ${resp.code})")
+            }
+        }
+    }
+
+    private fun fetchRawBlob(slug: String, token: String, sha: String): String {
+        val request = Request.Builder()
+            .url("$normalizedBaseUrl/repos/$slug/git/blobs/$sha")
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/vnd.github.raw+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("User-Agent", "Clover-Android")
+            .get()
+            .build()
+        client.newCall(request).execute().use { resp ->
+            when (resp.code) {
+                in 200..299 -> return resp.body?.string().orEmpty()
+                401 -> throw SecurityException("GitHub token is invalid or expired.")
+                403 -> throw SecurityException("GitHub token lacks permission for '$slug'.")
+                else -> error("GitHub large snapshot read failed (HTTP ${resp.code})")
+            }
+        }
+    }
 
     suspend fun fetchSnapshot(
         rawRepo: String,
@@ -99,12 +150,23 @@ class GitHubRepoSyncClient(
                     val sha = obj["sha"]?.jsonPrimitive?.content
                     val rawContent = obj["content"]?.jsonPrimitive?.content.orEmpty()
                     val cleaned = rawContent.replace("\n", "").replace("\r", "").trim()
-                    val snapshot = if (cleaned.isNotBlank()) {
+                    val decodedJson = if (cleaned.isNotBlank()) {
                         runCatching {
-                            val decoded = String(Base64.getDecoder().decode(cleaned), StandardCharsets.UTF_8)
-                            json.decodeFromString<GitHubSyncSnapshot>(decoded)
-                        }.getOrNull()
-                    } else null
+                            String(Base64.getDecoder().decode(cleaned), StandardCharsets.UTF_8)
+                        }.getOrElse {
+                            throw IllegalStateException("Remote GitHub sync file is unreadable — aborting sync to prevent data loss.")
+                        }
+                    } else if (!sha.isNullOrBlank()) {
+                        // Contents API omits `content` for files > 1 MB; fetch raw blob by SHA instead.
+                        fetchRawBlob(slug, token, sha)
+                    } else {
+                        throw IllegalStateException("Remote GitHub sync file had no content or SHA.")
+                    }
+                    val snapshot = runCatching {
+                        json.decodeFromString<GitHubSyncSnapshot>(decodedJson)
+                    }.getOrElse {
+                        throw IllegalStateException("Remote GitHub sync file could not be parsed — aborting sync to prevent data loss.")
+                    }
                     RemoteGitHubSyncFile(snapshot = snapshot, sha = sha)
                 }
                 else -> error("GitHub sync read failed (HTTP ${resp.code})")
@@ -123,6 +185,8 @@ class GitHubRepoSyncClient(
         require(slug.isNotBlank()) { "Enter GitHub repo as owner/repo (e.g. DaltonShort/clover-sync)" }
         val token = rawToken.trim()
         require(token.isNotBlank()) { "Enter your GitHub Personal Access Token" }
+
+        ensurePrivateRepo(slug, token)
 
         val path = syncFilePath(coupleCode)
         val encodedContent = Base64.getEncoder().encodeToString(

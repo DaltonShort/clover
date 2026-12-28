@@ -91,6 +91,8 @@ class GitHubRepoSyncClientTest {
                 milestones = listOf(Milestone("m1", "CLVR26", "Anniversary", "2027-09-14", updatedAt = 999L))
             )
 
+            // First push checks repo visibility (private: true), then PUTs
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"private":true}"""))
             server.enqueue(
                 MockResponse()
                     .setResponseCode(200)
@@ -98,18 +100,76 @@ class GitHubRepoSyncClientTest {
             )
             val newSha = client.pushSnapshot("DaltonShort/clover-sync", "ghp_test", "CLVR26", snap, sha = "oldsha123")
             assertEquals("newsha456", newSha)
+            val repoCheckReq = server.takeRequest()
+            assertEquals("GET", repoCheckReq.method)
+            assertEquals("/repos/DaltonShort/clover-sync", repoCheckReq.path)
             val putReq = server.takeRequest()
             assertEquals("PUT", putReq.method)
             val putBody = putReq.body.readUtf8()
             assertTrue(putBody.contains("\"sha\":\"oldsha123\""))
             assertTrue(putBody.contains("Clover sync (Dalton)"))
 
-            // 409 conflict
+            // 409 conflict (repo already cached as private, so direct PUT)
             server.enqueue(MockResponse().setResponseCode(409).setBody("""{"message":"does not match"}"""))
             try {
                 client.pushSnapshot("DaltonShort/clover-sync", "ghp_test", "CLVR26", snap, sha = "stale")
                 fail("Expected GitHubSyncConflictException")
             } catch (_: GitHubSyncConflictException) {
+                // expected
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `pushSnapshot refuses to write to a public repository`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val client = GitHubRepoSyncClient(baseUrl = server.url("/").toString())
+            val snap = GitHubSyncSnapshot(coupleCode = "CLVR26", updatedAt = 1L)
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"private":false}"""))
+            try {
+                client.pushSnapshot("DaltonShort/public-repo", "ghp_test", "CLVR26", snap, sha = null)
+                fail("Expected SecurityException for public repo")
+            } catch (_: SecurityException) {
+                // expected
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `fetchSnapshot falls back to Git Blobs API for large files and throws on corrupt JSON`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val client = GitHubRepoSyncClient(baseUrl = server.url("/").toString())
+            val bigSnap = GitHubSyncSnapshot(
+                coupleCode = "CLVR26",
+                updatedAt = 555L,
+                milestones = listOf(Milestone("m1", "CLVR26", "Trip", "2027-06-01", updatedAt = 555L))
+            )
+            // Contents API omits content for files > 1 MB
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"sha":"bigblobsha","content":"","encoding":"none"}"""))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(json.encodeToString(bigSnap)))
+
+            val loaded = client.fetchSnapshot("DaltonShort/clover-sync", "ghp_test", "CLVR26")
+            assertEquals("bigblobsha", loaded.sha)
+            assertEquals(1, loaded.snapshot?.milestones?.size)
+            server.takeRequest() // contents
+            val blobReq = server.takeRequest()
+            assertEquals("/repos/DaltonShort/clover-sync/git/blobs/bigblobsha", blobReq.path)
+
+            // Corrupt JSON must throw instead of returning null snapshot with valid SHA
+            val corruptB64 = Base64.getEncoder().encodeToString("not-json".toByteArray(StandardCharsets.UTF_8))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"sha":"corruptsha","content":"$corruptB64"}"""))
+            try {
+                client.fetchSnapshot("DaltonShort/clover-sync", "ghp_test", "CLVR26")
+                fail("Expected IllegalStateException on corrupt remote snapshot")
+            } catch (_: IllegalStateException) {
                 // expected
             }
         } finally {
