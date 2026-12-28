@@ -36,18 +36,6 @@ class CloverSyncWorker(
             }
         }
 
-        val savedAddr = settings.lastPartnerAddress.trim()
-        if (savedAddr.isNotBlank()) {
-            val colonIdx = savedAddr.lastIndexOf(':')
-            if (colonIdx > 0) {
-                val host = savedAddr.substring(0, colonIdx).trim()
-                val port = savedAddr.substring(colonIdx + 1).trim().toIntOrNull()
-                if (host.isNotBlank() && port != null && port in 1..65535) {
-                    runCatching { repo.syncWithLanPeer(host, port) }
-                }
-            }
-        }
-
         return if (hadTransientFailure && runAttemptCount < 3) {
             Result.retry()
         } else {
