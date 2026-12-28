@@ -1,6 +1,8 @@
 package com.clover.app.ui.calendar
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.provider.CalendarContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,19 +19,23 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -37,6 +43,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -61,6 +69,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.clover.app.data.calendar.DeviceCalendarImporter
+import com.clover.app.data.calendar.DeviceCalendarInfo
 import com.clover.app.data.local.CloverSettings
 import com.clover.app.domain.CalendarEngine
 import com.clover.app.domain.CalendarEvent
@@ -80,6 +91,7 @@ fun CalendarScreen(
     onSaveEvent: (title: String, date: String, time: String?, notes: String, owner: OwnerTag, reminderMin: Int?, existingId: String?) -> Unit,
     onDeleteEvent: (CalendarEvent) -> Unit,
     onImportIcs: (String) -> Unit,
+    onImportDeviceCalendar: (List<CalendarEvent>) -> Unit,
     onExportIcs: suspend () -> String,
     onShowMessage: (String) -> Unit
 ) {
@@ -90,6 +102,29 @@ fun CalendarScreen(
     var selectedDate by remember { mutableStateOf(LocalDate.now()) }
     var showAddDialog by remember { mutableStateOf(false) }
     var editingEvent by remember { mutableStateOf<CalendarEvent?>(null) }
+    var deviceCalendars by remember { mutableStateOf<List<DeviceCalendarInfo>?>(null) }
+    var isImportingDeviceCal by remember { mutableStateOf(false) }
+
+    fun openGoogleCalendarPicker() {
+        scope.launch {
+            val cals = DeviceCalendarImporter.listCalendars(context)
+            if (cals.isEmpty()) {
+                onShowMessage("No synced Google or device calendars found on this phone")
+            } else {
+                deviceCalendars = cals
+            }
+        }
+    }
+
+    val calendarPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            openGoogleCalendarPicker()
+        } else {
+            onShowMessage("Allow Calendar permission to import from Google Calendar")
+        }
+    }
 
     val grid = remember(currentMonth) { CalendarEngine.buildMonthGrid(currentMonth) }
     val monthEvents = remember(events, currentMonth) { CalendarEngine.eventsByDateForMonth(events, currentMonth) }
@@ -169,29 +204,51 @@ fun CalendarScreen(
                 }
             }
 
-            // Google Calendar .ics toolbar
+            // Google Calendar direct import + .ics toolbar
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { importLauncher.launch(arrayOf("text/calendar", "*/*")) },
-                        modifier = Modifier.weight(1f),
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.READ_CALENDAR
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                openGoogleCalendarPicker()
+                            } else {
+                                calendarPermLauncher.launch(Manifest.permission.READ_CALENDAR)
+                            }
+                        },
+                        enabled = !isImportingDeviceCal,
+                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Import .ics")
+                        Icon(Icons.Rounded.EventAvailable, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (isImportingDeviceCal) "Importing Google Calendar..." else "Import from Google Calendar")
                     }
-                    OutlinedButton(
-                        onClick = { exportLauncher.launch("clover-calendar.ics") },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Export .ics")
+                        OutlinedButton(
+                            onClick = { importLauncher.launch(arrayOf("text/calendar", "*/*")) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Import .ics")
+                        }
+                        OutlinedButton(
+                            onClick = { exportLauncher.launch("clover-calendar.ics") },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export .ics")
+                        }
                     }
                 }
             }
@@ -387,6 +444,126 @@ fun CalendarScreen(
             }
         )
     }
+
+    deviceCalendars?.let { cals ->
+        GoogleCalendarImportDialog(
+            calendars = cals,
+            settings = settings,
+            onImport = { selectedIds, ownerTag ->
+                deviceCalendars = null
+                isImportingDeviceCal = true
+                scope.launch {
+                    val imported = DeviceCalendarImporter.readEventsFromCalendars(
+                        context = context,
+                        calendarIds = selectedIds,
+                        coupleCode = settings.coupleCode,
+                        ownerTag = ownerTag
+                    )
+                    isImportingDeviceCal = false
+                    onImportDeviceCalendar(imported)
+                }
+            },
+            onDismiss = { deviceCalendars = null }
+        )
+    }
+}
+
+@Composable
+private fun GoogleCalendarImportDialog(
+    calendars: List<DeviceCalendarInfo>,
+    settings: CloverSettings,
+    onImport: (Set<Long>, OwnerTag) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val defaultSelected = remember(calendars) {
+        val preferred = calendars.firstOrNull { it.isGoogleAccount && it.isPrimary }
+            ?: calendars.firstOrNull { it.isGoogleAccount }
+            ?: calendars.firstOrNull()
+        setOfNotNull(preferred?.id)
+    }
+    var selectedIds by remember(calendars) { mutableStateOf(defaultSelected) }
+    var ownerTag by remember { mutableStateOf(OwnerTag.BOTH) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Import from Google Calendar") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Pick the calendar(s) to copy into Clover (past 30 days through 1 year ahead). Imported events automatically sync to both phones.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    calendars.forEach { cal ->
+                        val checked = cal.id in selectedIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    selectedIds = if (checked) selectedIds - cal.id else selectedIds + cal.id
+                                }
+                                .padding(vertical = 4.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    selectedIds = if (isChecked) selectedIds + cal.id else selectedIds - cal.id
+                                }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(cal.displayName, style = MaterialTheme.typography.bodyMedium)
+                                if (cal.accountName.isNotBlank() && cal.accountName != cal.displayName) {
+                                    Text(
+                                        cal.accountName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Text("Tag imported events for:", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = ownerTag == OwnerTag.BOTH,
+                        onClick = { ownerTag = OwnerTag.BOTH },
+                        label = { Text("Both") }
+                    )
+                    FilterChip(
+                        selected = ownerTag == OwnerTag.PARTNER_A,
+                        onClick = { ownerTag = OwnerTag.PARTNER_A },
+                        label = { Text(settings.partnerAName) }
+                    )
+                    FilterChip(
+                        selected = ownerTag == OwnerTag.PARTNER_B,
+                        onClick = { ownerTag = OwnerTag.PARTNER_B },
+                        label = { Text(settings.partnerBName) }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onImport(selectedIds, ownerTag) },
+                enabled = selectedIds.isNotEmpty()
+            ) {
+                Text("Import & Sync")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable

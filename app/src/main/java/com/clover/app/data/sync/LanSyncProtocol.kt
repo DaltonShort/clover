@@ -34,6 +34,7 @@ data class LanSyncPayload(
     val senderRole: PartnerRole,
     val senderName: String = "",
     val senderDeviceId: String = "",
+    val senderPort: Int = 0,
     val milestones: List<Milestone> = emptyList(),
     val calendarEvents: List<CalendarEvent> = emptyList(),
     val listItems: List<ListItem> = emptyList(),
@@ -42,6 +43,7 @@ data class LanSyncPayload(
 )
 
 class LanSyncServer(
+    private val onPeerAddressDiscovered: ((String, Int) -> Unit)? = null,
     private val onSyncRequest: suspend (LanSyncPayload) -> Result<LanSyncPayload>
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -154,6 +156,10 @@ class LanSyncServer(
 
             val mergeResult = onSyncRequest(incoming)
             mergeResult.onSuccess { merged ->
+                val remoteIp = client.inetAddress?.hostAddress
+                if (!remoteIp.isNullOrBlank() && remoteIp != "127.0.0.1" && remoteIp != "::1" && incoming.senderPort in 1..65535) {
+                    runCatching { onPeerAddressDiscovered?.invoke(remoteIp, incoming.senderPort) }
+                }
                 val respJson = json.encodeToString(merged)
                 writeResponse(output, 200, "OK", respJson)
             }.onFailure { err ->

@@ -158,11 +158,17 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
                                 text = "Clover",
                                 style = MaterialTheme.typography.headlineSmall
                             )
-                            val isConnected = lanSyncState.discoveredPeers.isNotEmpty() || lanSyncState.lastSyncedAtMillis != null
+                            val isConnected = settings.isGitHubSyncConfigured ||
+                                lanSyncState.discoveredPeers.isNotEmpty() ||
+                                lanSyncState.lastSyncedAtMillis != null ||
+                                lanSyncState.lastCloudSyncedAtMillis != null
                             val pillLabel = when {
                                 isSyncing -> "Syncing..."
                                 lanSyncState.sameRoleWarning -> "Check role"
+                                lanSyncState.hasPendingChanges -> "Pending sync"
+                                lanSyncState.lastCloudSyncedAtMillis != null -> "Auto-synced"
                                 lanSyncState.connectedPartnerName != null -> "Synced · ${lanSyncState.connectedPartnerName}"
+                                settings.isGitHubSyncConfigured -> "Anywhere sync"
                                 isConnected -> "Wi-Fi ready"
                                 else -> "Home Wi-Fi"
                             }
@@ -272,8 +278,11 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
                     updateState = updateState,
                     onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
                     onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
-                    onSaveSettings = { code, role, nameA, nameB, theme, placesKey ->
-                        viewModel.updateSettings(code, role, nameA, nameB, theme, placesKey)
+                    onSaveSettings = { code, role, nameA, nameB, theme, placesKey, ghRepo, ghToken ->
+                        viewModel.updateSettings(code, role, nameA, nameB, theme, placesKey, ghRepo, ghToken)
+                    },
+                    onSaveGitHubSync = { ghRepo, ghToken ->
+                        viewModel.saveGitHubSyncSettings(ghRepo, ghToken)
                     },
                     onSyncNow = { viewModel.syncNow() },
                     onRefreshWifi = { viewModel.refreshWifiDiscovery() },
@@ -348,6 +357,7 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
                         },
                         onDeleteEvent = { viewModel.deleteEvent(it) },
                         onImportIcs = { viewModel.importIcs(it) },
+                        onImportDeviceCalendar = { viewModel.importDeviceCalendarEvents(it) },
                         onExportIcs = { viewModel.exportIcs() },
                         onShowMessage = { viewModel.showStatus(it) }
                     )

@@ -7,6 +7,9 @@ import com.clover.app.data.local.CloverSettings
 import com.clover.app.data.local.PreferencesStore
 import com.clover.app.data.local.toEntity
 import com.clover.app.data.places.PlaceDiscoveryService
+import com.clover.app.data.sync.GitHubRepoSyncClient
+import com.clover.app.data.sync.GitHubSyncConflictException
+import com.clover.app.data.sync.GitHubSyncSnapshot
 import com.clover.app.data.sync.LanSyncClient
 import com.clover.app.data.sync.LanSyncPayload
 import com.clover.app.data.sync.SupabaseRestClient
@@ -40,7 +43,8 @@ class CloverRepository(
     val prefs: PreferencesStore = PreferencesStore(context),
     private val places: PlaceDiscoveryService = PlaceDiscoveryService(),
     private val supabase: SupabaseRestClient = SupabaseRestClient(),
-    private val lanSyncClient: LanSyncClient = LanSyncClient()
+    private val lanSyncClient: LanSyncClient = LanSyncClient(),
+    private val githubSync: GitHubRepoSyncClient = GitHubRepoSyncClient()
 ) {
     private val syncMutex = Mutex()
     val settings: StateFlow<CloverSettings> = prefs.settings
@@ -128,10 +132,22 @@ class CloverRepository(
 
     suspend fun importCalendarIcs(icsContent: String): Int {
         val imported = IcsParser.importEvents(icsContent, settings.value.coupleCode)
-        if (imported.isEmpty()) return 0
-        db.calendarEventDao().upsertAll(imported.map { it.toEntity() })
-        pushIfConfigured { url, key -> supabase.upsertCalendarEvents(url, key, imported) }
-        return imported.size
+        return importCalendarEvents(imported)
+    }
+
+    suspend fun importCalendarEvents(events: List<CalendarEvent>): Int {
+        if (events.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        val code = settings.value.coupleCode
+        val existingIds = db.calendarEventDao().getAll().map { it.id }.toSet()
+        val fresh = events
+            .filter { it.id !in existingIds }
+            .map { it.copy(coupleCode = code, updatedAt = now, deleted = false) }
+        if (fresh.isEmpty()) return 0
+        db.calendarEventDao().upsertAll(fresh.map { it.toEntity() })
+        fresh.forEach { ReminderScheduler.schedule(context, it) }
+        pushIfConfigured { url, key -> supabase.upsertCalendarEvents(url, key, fresh) }
+        return fresh.size
     }
 
     // --- Simple Lists ---
@@ -338,7 +354,7 @@ class CloverRepository(
     // --- Direct Home Wi-Fi Peer-to-Peer Sync ---
     val localDeviceId: String = UUID.randomUUID().toString()
 
-    suspend fun buildLocalSyncPayload(): LanSyncPayload {
+    suspend fun buildLocalSyncPayload(localServerPort: Int = 0): LanSyncPayload {
         val s = settings.value
         val code = SyncMerger.normalizeCoupleCode(s.coupleCode)
         return LanSyncPayload(
@@ -346,6 +362,7 @@ class CloverRepository(
             senderRole = s.activeRole,
             senderName = s.activePartnerName,
             senderDeviceId = localDeviceId,
+            senderPort = localServerPort,
             milestones = db.milestoneDao().getAll().map { it.toDomain().copy(coupleCode = code) }.filter { it.updatedAt > 1L },
             calendarEvents = db.calendarEventDao().getAll().map { it.toDomain().copy(coupleCode = code) }.filter { it.updatedAt > 1L },
             listItems = db.listItemDao().getAll().map { it.toDomain().copy(coupleCode = code) }.filter { it.updatedAt > 1L },
@@ -463,8 +480,8 @@ class CloverRepository(
         val sameRoleWarning: Boolean
     )
 
-    suspend fun syncWithLanPeer(host: String, port: Int): Result<LanSyncOutcome> {
-        val localPayload = buildLocalSyncPayload()
+    suspend fun syncWithLanPeer(host: String, port: Int, localServerPort: Int = 0): Result<LanSyncOutcome> {
+        val localPayload = buildLocalSyncPayload(localServerPort)
         val peerResult = lanSyncClient.syncWithPeer(host, port, localPayload)
         val mergedFromPeer = peerResult.getOrElse { return Result.failure(it) }
         val sameRole = mergedFromPeer.senderRole == settings.value.activeRole
@@ -472,6 +489,146 @@ class CloverRepository(
         return localMerge.map {
             val partnerLabel = mergedFromPeer.senderName.ifBlank { settings.value.otherPartnerName }
             LanSyncOutcome(partnerName = partnerLabel, sameRoleWarning = sameRole)
+        }
+    }
+
+    // --- Anywhere Private GitHub Repo Sync ---
+    data class GitHubSyncOutcome(
+        val pushedChanges: Boolean,
+        val pulledChanges: Boolean,
+        val lastEditorName: String,
+        val sameRoleWarning: Boolean = false
+    )
+
+    suspend fun syncWithGitHubRepo(): Result<GitHubSyncOutcome> = syncMutex.withLock {
+        runCatching {
+            val s = settings.value
+            if (!s.isGitHubSyncConfigured) {
+                throw IllegalStateException("Set your private GitHub repo and token in Settings to enable anywhere sync.")
+            }
+            val code = SyncMerger.normalizeCoupleCode(s.coupleCode)
+            var attempt = 0
+            while (true) {
+                attempt++
+                val remoteFile = githubSync.fetchSnapshot(s.githubSyncRepo, s.githubSyncToken, code)
+                val remote = remoteFile.snapshot
+
+                val newMatchNotifs = mutableListOf<ActivityNotification>()
+                val newIncomingNotifs = mutableListOf<ActivityNotification>()
+                val changedEvents = mutableListOf<CalendarEvent>()
+                var pulledAny = false
+
+                val merged = db.withTransaction {
+                    val localM = db.milestoneDao().getAll().map { it.toDomain().copy(coupleCode = code) }
+                    val m = SyncMerger.mergeByUpdatedAt(localM, remote?.milestones.orEmpty(), { it.id }, { it.updatedAt })
+                    if (m.sortedBy { it.id } != localM.sortedBy { it.id }) pulledAny = true
+                    db.milestoneDao().upsertAll(m.map { it.toEntity() })
+
+                    val localE = db.calendarEventDao().getAll().map { it.toDomain().copy(coupleCode = code) }
+                    val localEById = localE.associateBy { it.id }
+                    val e = SyncMerger.mergeByUpdatedAt(localE, remote?.calendarEvents.orEmpty(), { it.id }, { it.updatedAt })
+                    if (e.sortedBy { it.id } != localE.sortedBy { it.id }) pulledAny = true
+                    db.calendarEventDao().upsertAll(e.map { it.toEntity() })
+                    e.filterTo(changedEvents) { localEById[it.id] != it }
+
+                    val localL = db.listItemDao().getAll().map { it.toDomain().copy(coupleCode = code) }
+                    val l = SyncMerger.mergeByUpdatedAt(localL, remote?.listItems.orEmpty(), { it.id }, { it.updatedAt })
+                    if (l.sortedBy { it.id } != localL.sortedBy { it.id }) pulledAny = true
+                    db.listItemDao().upsertAll(l.map { it.toEntity() })
+
+                    val localD = db.dateIdeaDao().getAll().map { it.toDomain().copy(coupleCode = code) }
+                    val previouslyMatchedIds = localD.filter { it.isMutualMatch() }.map { it.id }.toSet()
+                    val d = SyncMerger.mergeDateIdeas(localD, remote?.dateIdeas.orEmpty())
+                    if (d.sortedBy { it.id } != localD.sortedBy { it.id }) pulledAny = true
+                    db.dateIdeaDao().upsertAll(d.map { it.toEntity() })
+                    d.filter { it.isMutualMatch() && !it.deleted && it.id !in previouslyMatchedIds }.forEach { newlyMatched ->
+                        val matchNotif = ActivityNotification(
+                            id = "match-${newlyMatched.id}",
+                            coupleCode = code,
+                            kind = NotificationKind.MATCH,
+                            title = "It's a Date Match!",
+                            message = "You both swiped yes on ${newlyMatched.title}",
+                            senderRole = s.activeRole.other()
+                        )
+                        db.activityNotificationDao().upsert(matchNotif.toEntity())
+                        newMatchNotifs += matchNotif
+                    }
+
+                    val localN = db.activityNotificationDao().getAll().map { it.toDomain().copy(coupleCode = code) }
+                    val localNIds = localN.map { it.id }.toSet()
+                    remote?.notifications.orEmpty()
+                        .filter { it.id !in localNIds && !it.deleted && it.senderRole != s.activeRole }
+                        .forEach { newIncomingNotifs += it }
+                    val n = SyncMerger.mergeNotificationsLocalState(localN, remote?.notifications.orEmpty())
+                    if (n.size != localN.size) pulledAny = true
+                    db.activityNotificationDao().upsertAll(n.map { it.toEntity() })
+
+                    MergedTables(m, e, l, d, n)
+                }
+
+                changedEvents.forEach { evt ->
+                    if (evt.deleted) ReminderScheduler.cancel(context, evt.id)
+                    else ReminderScheduler.schedule(context, evt)
+                }
+                newMatchNotifs.forEach { matchNotif ->
+                    NotificationHelper.showNotification(
+                        context = context,
+                        channelId = NotificationHelper.CHANNEL_NUDGES,
+                        notificationId = matchNotif.id.hashCode(),
+                        title = matchNotif.title,
+                        message = matchNotif.message
+                    )
+                }
+                newIncomingNotifs.forEach { notif ->
+                    NotificationHelper.showNotification(
+                        context = context,
+                        channelId = NotificationHelper.CHANNEL_NUDGES,
+                        notificationId = notif.id.hashCode(),
+                        title = notif.title,
+                        message = notif.message
+                    )
+                }
+                if (pulledAny) {
+                    MilestoneWidgetProvider.requestRefresh(context)
+                }
+
+                val mergedSnapshot = GitHubSyncSnapshot(
+                    coupleCode = code,
+                    updatedAt = System.currentTimeMillis(),
+                    lastEditorRole = s.activeRole,
+                    lastEditorName = s.activePartnerName,
+                    lastEditorDeviceId = localDeviceId,
+                    milestones = merged.milestones.filter { it.updatedAt > 1L },
+                    calendarEvents = merged.events.filter { it.updatedAt > 1L },
+                    listItems = merged.listItems.filter { it.updatedAt > 1L },
+                    dateIdeas = merged.dateIdeas.filter { it.updatedAt > 1L },
+                    notifications = merged.notifications.filter { it.updatedAt > 1L }
+                        .map { it.copy(read = false, deleted = false) }
+                )
+
+                val needsPush = remote == null || !mergedSnapshot.hasSameContentAs(remote)
+                if (needsPush) {
+                    try {
+                        githubSync.pushSnapshot(s.githubSyncRepo, s.githubSyncToken, code, mergedSnapshot, remoteFile.sha)
+                    } catch (conflict: GitHubSyncConflictException) {
+                        if (attempt < 2) continue else throw conflict
+                    }
+                }
+
+                val sameRoleWarning = remote != null &&
+                    remote.lastEditorDeviceId.isNotBlank() &&
+                    remote.lastEditorDeviceId != localDeviceId &&
+                    remote.lastEditorRole == s.activeRole
+
+                return@runCatching GitHubSyncOutcome(
+                    pushedChanges = needsPush,
+                    pulledChanges = pulledAny,
+                    lastEditorName = remote?.lastEditorName.orEmpty(),
+                    sameRoleWarning = sameRoleWarning
+                )
+            }
+            @Suppress("UNREACHABLE_CODE")
+            error("Unreachable")
         }
     }
 
