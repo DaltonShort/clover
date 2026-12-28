@@ -66,4 +66,32 @@ class AppUpdaterTest {
 
         assertNull(AppUpdater.parseLatestRelease(noApkJson))
     }
+
+    @Test
+    fun `formatReleaseHighlights cleans GitHub auto-generated release notes`() {
+        val raw = """
+            ## What's Changed
+            * Add automatic anywhere sync and Google Calendar import by @DaltonShort in https://github.com/DaltonShort/clover/pull/10
+            - Fix Date Match card photos (#9)
+            **Full Changelog**: https://github.com/DaltonShort/clover/compare/v1.3.10...v1.3.11
+        """.trimIndent()
+
+        val highlights = AppUpdater.formatReleaseHighlights(raw)
+        assertEquals(
+            listOf(
+                "Add automatic anywhere sync and Google Calendar import",
+                "Fix Date Match card photos"
+            ),
+            highlights
+        )
+    }
+
+    @Test
+    fun `AppChangelog has non-empty documented entries`() {
+        assertTrue(AppChangelog.entries.isNotEmpty())
+        AppChangelog.entries.forEach { entry ->
+            assertTrue(entry.title.isNotBlank())
+            assertTrue(entry.highlights.isNotEmpty())
+        }
+    }
 }

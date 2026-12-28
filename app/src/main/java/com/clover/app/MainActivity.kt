@@ -74,6 +74,7 @@ import com.clover.app.ui.home.HomeScreen
 import com.clover.app.ui.lists.ListsScreen
 import com.clover.app.ui.settings.SettingsScreen
 import com.clover.app.ui.theme.CloverTheme
+import com.clover.app.ui.update.ChangelogDialog
 import java.time.LocalDate
 
 class MainActivity : ComponentActivity() {
@@ -114,6 +115,7 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
 
     var currentTab by remember { mutableIntStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
+    var showChangelog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     // Request Android 13+ notification permission once for reminders & nudges
@@ -278,6 +280,7 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
                     updateState = updateState,
                     onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
                     onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+                    onOpenChangelog = { showChangelog = true },
                     onSaveSettings = { code, role, nameA, nameB, theme, placesKey, ghRepo, ghToken ->
                         viewModel.updateSettings(code, role, nameA, nameB, theme, placesKey, ghRepo, ghToken)
                     },
@@ -342,6 +345,9 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
                         listItems = listItems,
                         dateIdeas = dateIdeas,
                         notifications = notifications,
+                        updateState = updateState,
+                        onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+                        onOpenChangelog = { showChangelog = true },
                         onSendNudge = { viewModel.sendNudge(it) },
                         onSaveMilestone = { title, date, repeat -> viewModel.saveMilestone(title, date, repeat) },
                         onDeleteMilestone = { viewModel.deleteMilestone(it) },
@@ -396,6 +402,14 @@ private fun CloverAppRoot(viewModel: CloverViewModel) {
                 }
             }
         }
+    }
+
+    if (showChangelog) {
+        ChangelogDialog(
+            updateState = updateState,
+            onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+            onDismiss = { showChangelog = false }
+        )
     }
 
     matchedCelebration?.let { matched ->

@@ -127,6 +127,31 @@ class AppUpdater(
         fun normalizeVersion(raw: String): String =
             raw.trim().removePrefix("v").removePrefix("V")
 
+        fun formatReleaseHighlights(rawNotes: String): List<String> {
+            if (rawNotes.isBlank()) return emptyList()
+            val cleaned = rawNotes
+                .lineSequence()
+                .map { it.trim() }
+                .filter { line ->
+                    line.isNotBlank() &&
+                        !line.startsWith("#") &&
+                        !line.startsWith("**Full Changelog**", ignoreCase = true) &&
+                        !line.startsWith("Full Changelog:", ignoreCase = true)
+                }
+                .map { line ->
+                    line.removePrefix("* ")
+                        .removePrefix("- ")
+                        .removePrefix("• ")
+                        .replace(Regex("""\s+by\s+@\S+\s+in\s+https?://\S+\s*$"""), "")
+                        .replace(Regex("""\s*\(#\d+\)\s*$"""), "")
+                        .trim()
+                }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .toList()
+            return cleaned
+        }
+
         fun isNewerVersion(current: String, latest: String): Boolean {
             val curParts = parseVersionParts(current)
             val latParts = parseVersionParts(latest)
