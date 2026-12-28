@@ -139,13 +139,15 @@ class CloverRepository(
         if (events.isEmpty()) return 0
         val now = System.currentTimeMillis()
         val code = settings.value.coupleCode
-        val stamped = events.map {
-            it.copy(coupleCode = code, updatedAt = now, deleted = false)
-        }
-        db.calendarEventDao().upsertAll(stamped.map { it.toEntity() })
-        stamped.forEach { ReminderScheduler.schedule(context, it) }
-        pushIfConfigured { url, key -> supabase.upsertCalendarEvents(url, key, stamped) }
-        return stamped.size
+        val existingIds = db.calendarEventDao().getAll().map { it.id }.toSet()
+        val fresh = events
+            .filter { it.id !in existingIds }
+            .map { it.copy(coupleCode = code, updatedAt = now, deleted = false) }
+        if (fresh.isEmpty()) return 0
+        db.calendarEventDao().upsertAll(fresh.map { it.toEntity() })
+        fresh.forEach { ReminderScheduler.schedule(context, it) }
+        pushIfConfigured { url, key -> supabase.upsertCalendarEvents(url, key, fresh) }
+        return fresh.size
     }
 
     // --- Simple Lists ---
@@ -494,7 +496,8 @@ class CloverRepository(
     data class GitHubSyncOutcome(
         val pushedChanges: Boolean,
         val pulledChanges: Boolean,
-        val lastEditorName: String
+        val lastEditorName: String,
+        val sameRoleWarning: Boolean = false
     )
 
     suspend fun syncWithGitHubRepo(): Result<GitHubSyncOutcome> = syncMutex.withLock {
@@ -594,6 +597,7 @@ class CloverRepository(
                     updatedAt = System.currentTimeMillis(),
                     lastEditorRole = s.activeRole,
                     lastEditorName = s.activePartnerName,
+                    lastEditorDeviceId = localDeviceId,
                     milestones = merged.milestones.filter { it.updatedAt > 1L },
                     calendarEvents = merged.events.filter { it.updatedAt > 1L },
                     listItems = merged.listItems.filter { it.updatedAt > 1L },
@@ -611,10 +615,16 @@ class CloverRepository(
                     }
                 }
 
+                val sameRoleWarning = remote != null &&
+                    remote.lastEditorDeviceId.isNotBlank() &&
+                    remote.lastEditorDeviceId != localDeviceId &&
+                    remote.lastEditorRole == s.activeRole
+
                 return@runCatching GitHubSyncOutcome(
                     pushedChanges = needsPush,
                     pulledChanges = pulledAny,
-                    lastEditorName = remote?.lastEditorName.orEmpty()
+                    lastEditorName = remote?.lastEditorName.orEmpty(),
+                    sameRoleWarning = sameRoleWarning
                 )
             }
             @Suppress("UNREACHABLE_CODE")

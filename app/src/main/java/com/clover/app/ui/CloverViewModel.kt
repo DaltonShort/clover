@@ -459,11 +459,14 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
 
         var cloudSucceeded = false
         var cloudMsg: String? = null
+        var cloudSameRoleWarn = false
         if (s.isGitHubSyncConfigured) {
             val cloudResult = repo.syncWithGitHubRepo()
             cloudResult.onSuccess { outcome ->
                 cloudSucceeded = true
+                cloudSameRoleWarn = outcome.sameRoleWarning
                 val msg = when {
+                    outcome.sameRoleWarning -> "Synced, but both phones are set to the same partner! Pick your own name in Settings."
                     outcome.pushedChanges && outcome.pulledChanges -> "Synced both ways via GitHub"
                     outcome.pushedChanges -> "Uploaded changes to GitHub sync"
                     outcome.pulledChanges -> "Updated from partner via GitHub"
@@ -472,7 +475,8 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
                 cloudMsg = msg
                 _lanSyncState.value = _lanSyncState.value.copy(
                     lastCloudSyncedAtMillis = System.currentTimeMillis(),
-                    lastCloudSyncMessage = msg
+                    lastCloudSyncMessage = msg,
+                    sameRoleWarning = outcome.sameRoleWarning || _lanSyncState.value.sameRoleWarning
                 )
             }.onFailure { err ->
                 val msg = err.message ?: "GitHub sync failed"
@@ -519,8 +523,8 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
             _lanSyncState.value = _lanSyncState.value.copy(hasPendingChanges = false)
         }
 
-        if (sameRoleWarn && lanMsg != null) {
-            showStatus(lanMsg!!)
+        if ((sameRoleWarn && lanMsg != null) || (cloudSameRoleWarn && cloudMsg != null)) {
+            showStatus((if (cloudSameRoleWarn) cloudMsg else lanMsg)!!)
         } else if (!silent) {
             val banner = when {
                 cloudSucceeded -> cloudMsg
