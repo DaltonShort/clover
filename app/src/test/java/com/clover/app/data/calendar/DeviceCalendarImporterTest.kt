@@ -33,8 +33,17 @@ class DeviceCalendarImporterTest {
 
         assertEquals("2026-12-31", evt.eventDate)
         assertNull(evt.eventTime)
-        assertEquals("gcal_3_42_$utcMidnight", evt.id)
+        assertEquals(DeviceCalendarImporter.stableImportedEventId("New Year's Eve", "2026-12-31", null), evt.id)
         assertEquals(OwnerTag.BOTH, evt.ownerTag)
+
+        // Same event imported on the partner's phone (different Android calendarId/eventId) produces the exact same ID
+        val partnerCopy = DeviceCalendarImporter.toCalendarEvent(
+            raw = raw.copy(calendarId = 99L, eventId = 888L),
+            coupleCode = "CLVR26",
+            ownerTag = OwnerTag.BOTH,
+            zone = ZoneId.of("America/New_York")
+        )!!
+        assertEquals(evt.id, partnerCopy.id)
     }
 
     @Test

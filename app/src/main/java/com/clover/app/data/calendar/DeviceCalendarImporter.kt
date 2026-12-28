@@ -7,6 +7,8 @@ import com.clover.app.domain.CalendarEvent
 import com.clover.app.domain.OwnerTag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -71,7 +73,7 @@ object DeviceCalendarImporter {
         }
 
         return CalendarEvent(
-            id = "gcal_${raw.calendarId}_${raw.eventId}_${raw.beginMillis}",
+            id = stableImportedEventId(cleanTitle, eventDate, eventTime),
             coupleCode = coupleCode,
             title = cleanTitle,
             eventDate = eventDate,
@@ -79,6 +81,13 @@ object DeviceCalendarImporter {
             notes = notes,
             ownerTag = ownerTag
         )
+    }
+
+    fun stableImportedEventId(title: String, eventDate: String, eventTime: String?): String {
+        val key = "${title.trim().lowercase()}|$eventDate|${eventTime.orEmpty()}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(StandardCharsets.UTF_8))
+        val hex = digest.take(8).joinToString("") { "%02x".format(it) }
+        return "gcal_$hex"
     }
 
     suspend fun listCalendars(context: Context): List<DeviceCalendarInfo> = withContext(Dispatchers.IO) {
