@@ -24,8 +24,10 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Spa
 import androidx.compose.material3.AlertDialog
@@ -36,6 +38,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.clover.app.data.local.CloverSettings
+import com.clover.app.data.update.AppUpdater
 import com.clover.app.domain.ActivityNotification
 import com.clover.app.domain.CalendarEngine
 import com.clover.app.domain.CalendarEvent
@@ -64,6 +68,7 @@ import com.clover.app.domain.ListItem
 import com.clover.app.domain.Milestone
 import com.clover.app.domain.MilestoneCalculator
 import com.clover.app.domain.NotificationKind
+import com.clover.app.ui.UpdateUiState
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -75,6 +80,9 @@ fun HomeScreen(
     listItems: List<ListItem>,
     dateIdeas: List<DateIdea>,
     notifications: List<ActivityNotification>,
+    updateState: UpdateUiState,
+    onInstallUpdate: () -> Unit,
+    onOpenChangelog: () -> Unit,
     onSendNudge: (String?) -> Unit,
     onSaveMilestone: (title: String, date: String, repeatYearly: Boolean) -> Unit,
     onDeleteMilestone: (Milestone) -> Unit,
@@ -141,6 +149,102 @@ fun HomeScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
+                    }
+                }
+            }
+        }
+
+        // Update Available Flag Banner
+        updateState.availableRelease?.let { release ->
+            item(key = "home_update_flag") {
+                val preview = remember(release.releaseNotes) {
+                    AppUpdater.formatReleaseHighlights(release.releaseNotes).firstOrNull()
+                }
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenChangelog() },
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.NewReleases,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Update available · ${release.tagName}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                                Text(
+                                    text = preview ?: "A new version of Clover is ready to install.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (updateState.isDownloading) {
+                            LinearProgressIndicator(
+                                progress = { updateState.downloadProgress / 100f },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onInstallUpdate,
+                                enabled = !updateState.isDownloading,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(vertical = 10.dp, horizontal = 12.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (updateState.isDownloading) {
+                                        "Downloading ${updateState.downloadProgress}%..."
+                                    } else {
+                                        "Update Now"
+                                    },
+                                    maxLines = 1
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onOpenChangelog,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(vertical = 10.dp, horizontal = 12.dp)
+                            ) {
+                                Text("What's New", maxLines = 1)
+                            }
+                        }
                     }
                 }
             }

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
@@ -56,6 +57,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.clover.app.data.local.CloverSettings
+import com.clover.app.data.update.AppUpdater
 import com.clover.app.domain.PartnerRole
 import com.clover.app.domain.SyncMerger
 import com.clover.app.domain.ThemeMode
@@ -70,6 +72,7 @@ fun SettingsScreen(
     updateState: UpdateUiState,
     onCheckForUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onOpenChangelog: () -> Unit,
     onSaveSettings: (
         coupleCode: String,
         activeRole: PartnerRole,
@@ -425,12 +428,17 @@ fun SettingsScreen(
                 }
                 val release = updateState.availableRelease
                 if (release != null) {
-                    if (release.releaseNotes.isNotBlank()) {
-                        Text(
-                            release.releaseNotes.take(240),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    val highlights = remember(release.releaseNotes) {
+                        AppUpdater.formatReleaseHighlights(release.releaseNotes)
+                    }
+                    if (highlights.isNotEmpty()) {
+                        highlights.take(3).forEach { line ->
+                            Text(
+                                "• $line",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     Button(
                         onClick = onInstallUpdate,
@@ -455,6 +463,15 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.SystemUpdate, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
                     Text(if (updateState.isChecking) "Checking..." else "Check for Updates")
+                }
+                OutlinedButton(
+                    onClick = onOpenChangelog,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.NewReleases, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("What's New / Changelog")
                 }
             }
         }

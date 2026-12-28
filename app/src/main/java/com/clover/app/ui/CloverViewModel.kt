@@ -116,6 +116,7 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
     private var autoSyncJob: Job? = null
     private var syncInFlight: Boolean = false
     private var pendingResync: Boolean = false
+    private var lastUpdateCheckAtMillis: Long = 0L
 
     init {
         viewModelScope.launch {
@@ -179,6 +180,10 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
             settings.value.lastPartnerAddress.isNotBlank()
         ) {
             syncAll(silent = true)
+        }
+        val now = System.currentTimeMillis()
+        if (!_updateState.value.isChecking && now - lastUpdateCheckAtMillis > UPDATE_CHECK_INTERVAL_MS) {
+            checkForUpdates(silent = true)
         }
     }
 
@@ -602,6 +607,7 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun checkForUpdates(silent: Boolean = false) = viewModelScope.launch {
+        lastUpdateCheckAtMillis = System.currentTimeMillis()
         _updateState.value = _updateState.value.copy(isChecking = true, statusText = if (silent) _updateState.value.statusText else "Checking GitHub Releases...")
         val result = appUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
         result.onSuccess { release ->
@@ -692,5 +698,9 @@ class CloverViewModel(application: Application) : AndroidViewModel(application) 
         CloverSyncWorker.schedulePeriodic(getApplication())
         showStatus("Settings saved")
         scheduleAutoSync(immediate = true)
+    }
+
+    companion object {
+        private const val UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000L
     }
 }
